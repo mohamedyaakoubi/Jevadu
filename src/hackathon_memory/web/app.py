@@ -613,7 +613,7 @@ def create_app(
     salt = settings.public_salt.get_secret_value()
 
     async def noted_at_the_end(
-        body: AsyncIterator[Any], request: Request, key: str, failed: list[str]
+        body: AsyncIterator[Any], request: Request, who: public_copy.Visitor, failed: list[str]
     ) -> AsyncIterator[Any]:
         """A stream, passed on as it comes and noted when it ends, also when the visitor left
         before: with the status of the answer that it carried, and what that answer said failed
@@ -624,9 +624,10 @@ def create_app(
         finally:
             with anyio.CancelScope(shield=True):
                 status = getattr(request.state, "answer_status", 200)
-                await run_in_threadpool(note_visit, request, key, status, failed)
+                await run_in_threadpool(note_visit, request, who, status, failed)
 
-    def note_visit(request: Request, key: str, status: int, failed: Sequence[str] = ()) -> None:
+    def note_visit(request: Request, who: public_copy.Visitor, status: int,
+                   failed: Sequence[str] = ()) -> None:  # fmt: skip
         """One action of a visitor of the public copy, kept for the copy's owner (design 12.5,
         S9), with what failed for the visitor. A visit that cannot be noted never stops the
         page."""
@@ -642,10 +643,11 @@ def create_app(
             detail = {**detail, "failed": list(failed[: visits.FAILURES_KEPT])}
         where = request.url.path + (f"?{request.url.query}" if request.url.query else "")
         try:
-            visits.record(database(), key[:12], action, detail, where,
+            visits.record(database(), who.key[:12], action, detail, where,
                           visits.place_of(request.headers),
                           visits.referrer_of(request.headers, request.url.hostname or ""),
-                          visits.device_of(request.headers.get("user-agent", "")))  # fmt: skip
+                          visits.device_of(request.headers.get("user-agent", "")),
+                          who.ip)  # fmt: skip
         except (psycopg.Error, SettingsError):
             return
 
@@ -674,7 +676,7 @@ def create_app(
         except Exception as error:
             if noted:  # the page that says so is made outside this middleware
                 failed.append(visits.unexpected(error))
-                await run_in_threadpool(note_visit, request, who.key, 500, failed)
+                await run_in_threadpool(note_visit, request, who, 500, failed)
             raise
         finally:
             if token is not None:
@@ -685,10 +687,10 @@ def create_app(
                 visits.failures.reset(listed)
         if noted and response.headers.get("content-type", "").startswith("text/event-stream"):
             # the steps of a check come first and its answer last: noted when the stream ends
-            response.body_iterator = noted_at_the_end(response.body_iterator, request, who.key,
+            response.body_iterator = noted_at_the_end(response.body_iterator, request, who,
                                                       failed)  # fmt: skip
         elif noted:
-            await run_in_threadpool(note_visit, request, who.key, response.status_code, failed)
+            await run_in_threadpool(note_visit, request, who, response.status_code, failed)
         extra = public_copy.PUBLIC_HEADERS if limits is not None else {}
         for name, value in {**public_copy.HEADERS, **extra}.items():
             response.headers[name] = value

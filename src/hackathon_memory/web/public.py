@@ -37,7 +37,7 @@ import contextvars
 import hashlib
 import ipaddress
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import psycopg
 
@@ -64,6 +64,7 @@ FOR_PEOPLE = (AI, CHECK, REFRESH, REGISTER)
 OWNERS_OWN = (CHECK, REFRESH, REGISTER)
 PASS_HOURS = 24
 VISITOR, ADDRESS = "visitor", "address"  # whom a count is kept for
+UNKNOWN = "unknown"  # the address of a request whose host gave none that reads as one
 # The calls to a model that the public copy makes, and what each one counts against.
 KINDS = {"embed_query": EMBED, "rerank": AI, "compare": AI}
 ROBOTS = "User-agent: *\nDisallow: /\n"
@@ -91,6 +92,9 @@ class Visitor:
     key: str  # of the address and the browser's name
     address: str  # of the address alone, for the share of an address
     owner: bool = False  # the copy's owner, signed in with GitHub in this browser (OWNERS_OWN)
+    # The address itself (address_of), kept with the visitor's actions for 30 days so that a
+    # program that abuses the copy can be blocked (web/visits.py); never printed, never compared.
+    ip: str = field(default=UNKNOWN, repr=False, compare=False)
 
 
 def plain_http(headers: Mapping[str, str]) -> bool:
@@ -101,9 +105,6 @@ def plain_http(headers: Mapping[str, str]) -> bool:
 
 # The visitor of the request being answered, for the calls to a model, which know no request.
 visitor: contextvars.ContextVar[Visitor | None] = contextvars.ContextVar("visitor", default=None)
-
-
-UNKNOWN = "unknown"  # the address of a request whose host gave none that reads as one
 
 
 def address_of(headers: Mapping[str, str], peer: str | None,
@@ -131,7 +132,7 @@ def visitor_of(headers: Mapping[str, str], peer: str | None, salt: str,
     def hashed(*parts: str) -> str:
         return hashlib.sha256("|".join((salt, *parts)).encode()).hexdigest()
 
-    return Visitor(key=hashed(kept, headers.get("user-agent", "")), address=hashed(kept))
+    return Visitor(key=hashed(kept, headers.get("user-agent", "")), address=hashed(kept), ip=kept)
 
 
 def press_key(idea: str, button: str) -> str:

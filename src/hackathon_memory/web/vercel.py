@@ -77,3 +77,40 @@ def deploy(token: str, team_id: str, project: str) -> int:
     command = [npx, *CLI[1:], "deploy", "--prod", "--yes", "--archive=tgz", "--non-interactive"]
     done = subprocess.run(command, cwd=ROOT, env=environment, check=False)  # noqa: S603
     return done.returncode
+
+
+# The firewall of the public copy's project (18 December 2026). Vercel's REST API, its OpenAPI
+# description (openapi.vercel.sh) and the page "WAF IP Blocking" read that day: PATCH
+# /v1/security/firewall/config with {"action": "ip.insert", "value": {"hostname", "ip", "action",
+# "notes"}} adds a block of an address or a range (CIDR), on every plan; {"action": "ip.remove",
+# "id"} takes one away; GET /v1/security/firewall/config/active lists them under "ips". The host
+# "*" blocks the address on every domain of the project, its own vercel.app address too.
+FIREWALL = "/v1/security/firewall/config"
+EVERY_HOST = "*"
+
+
+def blocked_addresses(api: httpx.Client, team_id: str, project: str) -> list[dict]:
+    """The blocks of addresses in the active firewall of the project: id, ip, hostname, action,
+    notes."""
+    active = _answer(api.get(f"{FIREWALL}/active", params={"projectId": project,
+                                                           "teamId": team_id}))  # fmt: skip
+    return list(active.get("ips") or [])
+
+
+def block_address(api: httpx.Client, team_id: str, project: str, address: str,
+                  notes: str) -> None:  # fmt: skip
+    """Deny an address or a range on every domain of the project, at once."""
+    _answer(api.patch(FIREWALL, params={"projectId": project, "teamId": team_id},
+                      json={"action": "ip.insert", "id": None,
+                            "value": {"hostname": EVERY_HOST, "ip": address, "action": "deny",
+                                      "notes": notes[:256]}}))  # fmt: skip
+
+
+def unblock_address(api: httpx.Client, team_id: str, project: str, address: str) -> int:
+    """Take away every block of this address or range; how many there were."""
+    found = [one for one in blocked_addresses(api, team_id, project) if one.get("ip") == address]
+    for one in found:
+        removal = {"action": "ip.remove", "id": one["id"], "value": None}
+        _answer(api.patch(FIREWALL, params={"projectId": project, "teamId": team_id},
+                          json=removal))  # fmt: skip
+    return len(found)
