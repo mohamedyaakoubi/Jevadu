@@ -103,21 +103,30 @@ def plain_http(headers: Mapping[str, str]) -> bool:
 visitor: contextvars.ContextVar[Visitor | None] = contextvars.ContextVar("visitor", default=None)
 
 
-def visitor_of(headers: Mapping[str, str], peer: str | None, salt: str,
-               header: str = "cf-connecting-ip") -> Visitor:  # fmt: skip
-    """The visitor of a request: the address in `header`, which the host writes itself so that a
-    visitor cannot give another (Cloudflare's CF-Connecting-IP; Vercel's x-vercel-forwarded-for),
-    else the peer's, and the name the browser gives itself, each kept as a salted hash only."""
+UNKNOWN = "unknown"  # the address of a request whose host gave none that reads as one
+
+
+def address_of(headers: Mapping[str, str], peer: str | None,
+               header: str = "cf-connecting-ip") -> str:  # fmt: skip
+    """The address of a request as a visitor is counted by it: the one in `header`, which the
+    host writes itself so that a visitor cannot give another (Cloudflare's CF-Connecting-IP;
+    Vercel's x-vercel-forwarded-for), else the peer's; an IPv6 address by its /64 network, since
+    one home holds a whole /64; UNKNOWN when there is none."""
     raw = (headers.get(header) or peer or "").strip()
     try:
         address = ipaddress.ip_address(raw)
     except ValueError:
-        kept = "unknown"
-    else:
-        if address.version == 6:
-            kept = str(ipaddress.ip_network(f"{address}/64", strict=False).network_address)
-        else:
-            kept = str(address)
+        return UNKNOWN
+    if address.version == 6:
+        return str(ipaddress.ip_network(f"{address}/64", strict=False).network_address)
+    return str(address)
+
+
+def visitor_of(headers: Mapping[str, str], peer: str | None, salt: str,
+               header: str = "cf-connecting-ip") -> Visitor:  # fmt: skip
+    """The visitor of a request: its address (address_of) and the name the browser gives itself,
+    each kept as a salted hash only."""
+    kept = address_of(headers, peer, header)
 
     def hashed(*parts: str) -> str:
         return hashlib.sha256("|".join((salt, *parts)).encode()).hexdigest()
