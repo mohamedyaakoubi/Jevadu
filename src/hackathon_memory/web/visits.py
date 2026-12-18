@@ -9,31 +9,41 @@ tour runs in the browser, so its script tells the copy, POST /tour/<what>). An
 action that failed keeps what went wrong (3 November 2026): the words that the page showed the
 visitor, such as a refusal, a fall back to the keyword search or a Gemini that did not answer, or
 the kind of an error that no page answers, never its message. A row
-keeps the visitor's salted code (web/public.py), never an address or a name; the place that
-Vercel finds for the address (its headers x-vercel-ip-country, -country-region and -city); the
-other site that the visitor came from, without its query; and the browser and the system, in two
-words. The copy's owner is left out. Only the copy's owner reads the rows, on /owner/visits, next
-to what is left of the public budget, and deletes them when the event is over:
+keeps the visitor's salted code (web/public.py), never a name; the place that Vercel finds for
+the address (its headers x-vercel-ip-country, -country-region and -city); the other site that the
+visitor came from, without its query; and the browser and the system, in two words. The address
+itself is kept apart, one row for each visitor code (visitor_addresses, 18 December 2026), and
+deleted 30 days after the visitor was last seen: it is kept only so that a program that abuses
+the copy can be blocked in the firewall of Vercel. The copy's owner is left out. Only the copy's
+owner reads the rows, on /owner/visits, next to what is left of the public budget, and deletes
+them when the event is over:
 
-    python -m hackathon_memory.web.visits show          a summary in the terminal
-    python -m hackathon_memory.web.visits delete --yes  every noted action, for good
+    python -m hackathon_memory.web.visits show            a summary in the terminal
+    python -m hackathon_memory.web.visits delete --yes    every noted action and address, for good
+    python -m hackathon_memory.web.visits block <code>    block a visitor's address on Vercel
+    python -m hackathon_memory.web.visits unblock <ip>    take a block away
+    python -m hackathon_memory.web.visits blocked         the addresses blocked now
 
-Both work on the public copy's database (PUBLIC_DATABASE_URL), or with --laptop on the laptop's.
+They work on the public copy's database (PUBLIC_DATABASE_URL), or with --laptop on the laptop's;
+the last three on the public copy's project on Vercel (VERCEL_TOKEN).
 """
 
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import sys
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from urllib.parse import unquote, urlsplit
 
 import psycopg
 from psycopg.types.json import Jsonb
+
+from hackathon_memory.web.public import UNKNOWN
 
 FILTERS = ("event", "year", "category", "proof", "life", "winner", "organiser", "mainnet")
 # No action of its own: files, sign-ins, the copy's own pages, and the steps of a running check.
@@ -46,6 +56,7 @@ TOUR_FROM = ("offer", "link")  # started from the offer of a first visit, or "Ta
 TOUR_HOW = {"button": "with “Skip the tour”", "escape": "with the Escape key",
             "close": "with its close button", "click": "with a click outside its note"}  # fmt: skip
 TYPING = timedelta(seconds=20)  # searches typed one after another count as the last one
+KEPT_DAYS = 30  # an address not seen for this long is deleted
 LONGEST = 300  # the characters kept of an address, a site, or the words of a search
 FAILURES_KEPT = 5  # the failures kept with one action
 # What went wrong for the visitor of one request: the middleware gives each noted request a list
@@ -73,6 +84,7 @@ class Visit:
     referrer: str | None
     device: str
     actions: list[Action] = field(default_factory=list)
+    address: str | None = None  # the address of its last visit, while it is kept
 
     @property
     def first(self) -> datetime:
@@ -218,13 +230,24 @@ def device_of(agent: str) -> str:
 
 def record(conninfo: str, visitor: str, action: str, detail: dict, path: str,
            place: tuple[str | None, str | None, str | None], referrer: str | None,
-           device: str) -> None:  # fmt: skip
-    """One action of a visitor."""
+           device: str, address: str | None = None) -> None:  # fmt: skip
+    """One action of a visitor, and its address (when it reads as one), kept KEPT_DAYS after it
+    was last seen; the addresses kept longer are deleted at the same time."""
     with psycopg.connect(conninfo, connect_timeout=5) as conn:
         conn.execute(
             "INSERT INTO visit_actions (visitor, action, detail, path, country, region, city, "
             "referrer, device) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
             (visitor, action, Jsonb(detail), path[:LONGEST], *place, referrer, device),
+        )
+        if address and address != UNKNOWN:
+            conn.execute(
+                "INSERT INTO visitor_addresses AS v (visitor, address) VALUES (%s, %s) "
+                "ON CONFLICT (visitor) DO UPDATE SET address = excluded.address, last_at = now()",
+                (visitor, address[:LONGEST]),
+            )
+        conn.execute(
+            "DELETE FROM visitor_addresses WHERE last_at < now() - make_interval(days => %s)",
+            (KEPT_DAYS,),
         )
 
 
@@ -236,9 +259,14 @@ def visits(conninfo: str) -> list[Visit]:
             "SELECT visitor, at, action, detail, country, city, referrer, device "
             "FROM visit_actions ORDER BY visitor, at"
         ).fetchall()
+        addresses = dict(conn.execute(
+            "SELECT visitor, address FROM visitor_addresses "
+            "WHERE last_at >= now() - make_interval(days => %s)", (KEPT_DAYS,)
+        ).fetchall())  # fmt: skip
     found: dict[str, Visit] = {}
     for visitor, at, action, detail, country, city, referrer, device in rows:
-        visit = found.setdefault(visitor, Visit(visitor, "", None, device or "a browser"))
+        visit = found.setdefault(visitor, Visit(visitor, "", None, device or "a browser",
+                                                address=addresses.get(visitor)))  # fmt: skip
         place = ", ".join(one for one in (city, country) if one)
         if place:
             visit.place = place
@@ -321,14 +349,79 @@ def described(one: Action, projects: Mapping[int, str], events: Mapping[str, str
 
 
 def delete(conninfo: str) -> int:
-    """Every noted action, for good; how many there were."""
+    """Every noted action and every kept address, for good; how many actions there were."""
     with psycopg.connect(conninfo, connect_timeout=10) as conn:
+        conn.execute("DELETE FROM visitor_addresses")
         return conn.execute("DELETE FROM visit_actions").rowcount
+
+
+def address_kept(conninfo: str, visitor: str) -> str | None:
+    """The address kept for a visitor code, as /owner/visits shows it (its first 12
+    characters); None when none is kept."""
+    with psycopg.connect(conninfo, connect_timeout=10) as conn:
+        row = conn.execute("SELECT address FROM visitor_addresses WHERE visitor = %s",
+                           (visitor,)).fetchone()  # fmt: skip
+    return row[0] if row else None
+
+
+def block_target(given: str) -> str | None:
+    """What Vercel's firewall blocks for an address that a visitor was counted by: an IPv4
+    address as it is, an IPv6 address by its /64 network (public.address_of keeps the network's
+    first address), and a range (CIDR) as it is; None for anything else."""
+    try:
+        if "/" in given:
+            return str(ipaddress.ip_network(given, strict=False))
+        address = ipaddress.ip_address(given)
+    except ValueError:
+        return None
+    if address.version == 6:
+        return str(ipaddress.ip_network(f"{address}/64", strict=False))
+    return str(address)
+
+
+FIREWALL_COMMANDS = ("block", "unblock", "blocked")
+
+
+def firewall(what: str, given: str, conninfo: str, api: object, team_id: str,
+             project: str) -> tuple[int, list[str]]:  # fmt: skip
+    """block, unblock or blocked, on the firewall of the public copy's project on Vercel: an exit
+    code and the lines to print. `given` is a visitor code as /owner/visits shows it, or an
+    address or a range."""
+    from hackathon_memory.web import vercel  # noqa: PLC0415  (only for these commands)
+
+    if what == "blocked":
+        found = vercel.blocked_addresses(api, team_id, project)
+        lines = [f"{one.get('ip')} on {one.get('hostname')}: {one.get('action')}"
+                 + (f" ({one['notes']})" if one.get("notes") else "") for one in found]  # fmt: skip
+        return 0, lines or ["No address is blocked."]
+    if not given:
+        return 1, [f"Name a visitor code or an address: {what} <code or address>."]
+    visitor = given.lower() if len(given) == 12 and all(c in "0123456789abcdef" for c in
+                                                        given.lower()) else None  # fmt: skip
+    address = address_kept(conninfo, visitor) if visitor else given
+    if address is None:
+        return 1, [f"No address is kept for visitor {given}: it was noted before 18 December "
+                   f"2026, or not seen for {KEPT_DAYS} days."]  # fmt: skip
+    target = block_target(address)
+    if target is None:
+        return 1, [f"{given} is neither a visitor code nor an address."]
+    if what == "unblock":
+        taken = vercel.unblock_address(api, team_id, project, target)
+        return (0, [f"{target} is no longer blocked."]) if taken else (
+            1, [f"{target} was not blocked."])  # fmt: skip
+    if any(one.get("ip") == target for one in vercel.blocked_addresses(api, team_id, project)):
+        return 0, [f"{target} is already blocked."]
+    notes = f"Jevadu visitor {visitor}" if visitor else "Jevadu"
+    vercel.block_address(api, team_id, project, target,
+                         f"{notes}, blocked {datetime.now(UTC):%Y-%m-%d}")  # fmt: skip
+    return 0, [f"{target} is blocked on every address of the public copy, at once."]
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m hackathon_memory.web.visits")
-    parser.add_argument("what", choices=("show", "delete"))
+    parser.add_argument("what", choices=("show", "delete", *FIREWALL_COMMANDS))
+    parser.add_argument("given", nargs="?", default="",
+                        help="for block and unblock: a visitor code or an address")  # fmt: skip
     parser.add_argument("--yes", action="store_true", help="delete with no question")
     parser.add_argument("--laptop", action="store_true", help="the laptop's database")
     arguments = parser.parse_args(argv)
@@ -340,11 +433,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not conninfo:
         print("PUBLIC_DATABASE_URL is not set in .env.")
         return 1
+    if arguments.what in FIREWALL_COMMANDS:
+        from hackathon_memory.web import vercel  # noqa: PLC0415  (only for these commands)
+
+        token = settings.vercel_token.get_secret_value()
+        if not token:
+            print("VERCEL_TOKEN is not set in .env.")
+            return 1
+        try:
+            with vercel.client(token) as api:
+                team_id, _ = vercel.team(api)
+                code, lines = firewall(arguments.what, arguments.given, conninfo, api, team_id,
+                                       vercel.project_id(api, team_id))  # fmt: skip
+        except vercel.VercelError as error:
+            code, lines = 1, [str(error)]
+        print("\n".join(lines))
+        return code
     if arguments.what == "delete":
         if not arguments.yes:
             print("Nothing deleted: add --yes to delete every noted action, for good.")
             return 1
-        print(f"Deleted {delete(conninfo)} noted actions.")
+        print(f"Deleted {delete(conninfo)} noted actions, and every kept address.")
         return 0
     found = visits(conninfo)
     print(f"{len(found)} visitors, {sum(len(visit.actions) for visit in found)} actions.")

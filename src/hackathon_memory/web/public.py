@@ -37,7 +37,7 @@ import contextvars
 import hashlib
 import ipaddress
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import psycopg
 
@@ -64,6 +64,7 @@ FOR_PEOPLE = (AI, CHECK, REFRESH, REGISTER)
 OWNERS_OWN = (CHECK, REFRESH, REGISTER)
 PASS_HOURS = 24
 VISITOR, ADDRESS = "visitor", "address"  # whom a count is kept for
+UNKNOWN = "unknown"  # the address of a request whose host gave none that reads as one
 # The calls to a model that the public copy makes, and what each one counts against.
 KINDS = {"embed_query": EMBED, "rerank": AI, "compare": AI}
 ROBOTS = "User-agent: *\nDisallow: /\n"
@@ -91,6 +92,9 @@ class Visitor:
     key: str  # of the address and the browser's name
     address: str  # of the address alone, for the share of an address
     owner: bool = False  # the copy's owner, signed in with GitHub in this browser (OWNERS_OWN)
+    # The address itself (address_of), kept with the visitor's actions for 30 days so that a
+    # program that abuses the copy can be blocked (web/visits.py); never printed, never compared.
+    ip: str = field(default=UNKNOWN, repr=False, compare=False)
 
 
 def plain_http(headers: Mapping[str, str]) -> bool:
@@ -103,26 +107,32 @@ def plain_http(headers: Mapping[str, str]) -> bool:
 visitor: contextvars.ContextVar[Visitor | None] = contextvars.ContextVar("visitor", default=None)
 
 
-def visitor_of(headers: Mapping[str, str], peer: str | None, salt: str,
-               header: str = "cf-connecting-ip") -> Visitor:  # fmt: skip
-    """The visitor of a request: the address in `header`, which the host writes itself so that a
-    visitor cannot give another (Cloudflare's CF-Connecting-IP; Vercel's x-vercel-forwarded-for),
-    else the peer's, and the name the browser gives itself, each kept as a salted hash only."""
+def address_of(headers: Mapping[str, str], peer: str | None,
+               header: str = "cf-connecting-ip") -> str:  # fmt: skip
+    """The address of a request as a visitor is counted by it: the one in `header`, which the
+    host writes itself so that a visitor cannot give another (Cloudflare's CF-Connecting-IP;
+    Vercel's x-vercel-forwarded-for), else the peer's; an IPv6 address by its /64 network, since
+    one home holds a whole /64; UNKNOWN when there is none."""
     raw = (headers.get(header) or peer or "").strip()
     try:
         address = ipaddress.ip_address(raw)
     except ValueError:
-        kept = "unknown"
-    else:
-        if address.version == 6:
-            kept = str(ipaddress.ip_network(f"{address}/64", strict=False).network_address)
-        else:
-            kept = str(address)
+        return UNKNOWN
+    if address.version == 6:
+        return str(ipaddress.ip_network(f"{address}/64", strict=False).network_address)
+    return str(address)
+
+
+def visitor_of(headers: Mapping[str, str], peer: str | None, salt: str,
+               header: str = "cf-connecting-ip") -> Visitor:  # fmt: skip
+    """The visitor of a request: its address (address_of) and the name the browser gives itself,
+    each kept as a salted hash only."""
+    kept = address_of(headers, peer, header)
 
     def hashed(*parts: str) -> str:
         return hashlib.sha256("|".join((salt, *parts)).encode()).hexdigest()
 
-    return Visitor(key=hashed(kept, headers.get("user-agent", "")), address=hashed(kept))
+    return Visitor(key=hashed(kept, headers.get("user-agent", "")), address=hashed(kept), ip=kept)
 
 
 def press_key(idea: str, button: str) -> str:

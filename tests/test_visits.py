@@ -8,6 +8,7 @@ from hackathon_memory.web.visits import (
     Action,
     Visit,
     action_of,
+    block_target,
     described,
     device_of,
     failed,
@@ -150,3 +151,13 @@ def test_a_failed_action_keeps_what_went_wrong() -> None:
                   [Action(at, "check", refused), Action(at, "search", soft)])  # fmt: skip
     counted = dict(summary([visit])["failures"])
     assert counted == {"This is not a repository.": 1, "Google did not answer (ReadTimeout).": 1}
+
+
+def test_a_blocked_address_is_the_one_a_visitor_is_counted_by() -> None:
+    """IPv4 as it is, IPv6 by its /64 network (public.address_of), a range as it is."""
+    assert block_target("203.0.113.20") == "203.0.113.20"
+    assert block_target("2001:db8:1:2::") == "2001:db8:1:2::/64"
+    assert block_target("2001:db8:1:2:ffff::9") == "2001:db8:1:2::/64"
+    assert block_target("198.51.100.0/24") == "198.51.100.0/24"
+    assert block_target("198.51.100.7/24") == "198.51.100.0/24"
+    assert block_target("unknown") is None and block_target("") is None

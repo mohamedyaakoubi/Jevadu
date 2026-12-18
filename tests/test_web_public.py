@@ -27,7 +27,7 @@ from test_web import (  # noqa: F401  (the fixtures of the website's tests)
 from hackathon_memory.finops import meter
 from hackathon_memory.finops.meter import Tags
 from hackathon_memory.settings import Settings
-from hackathon_memory.web import public, switch, turnstile
+from hackathon_memory.web import public, switch, turnstile, visits
 from searchfakes import google
 
 SALT = "s" * 40
@@ -686,15 +686,99 @@ def test_the_copy_notes_what_its_visitors_do_for_its_owner_only(site) -> None:  
     assert "Tunis, TN" in page and "4hacks.io/fss/projects" in page and "Chrome on Windows" in page
     assert "searched “pay street vendors”" in page and "searched “pay street”" not in page
     assert "opened the card of Pebble Pay" in page
+    assert "Address 203.0.113.9" in page  # kept to block it (18 December 2026)
     assert "0.00 of 30.00 dollars spent" in page
     copy.get("/", params={"idea": "a search of the copy's owner"}, headers=where)
     with psycopg.connect(database) as conn:
         (after,) = conn.execute("SELECT count(*) FROM visit_actions").fetchone()
     assert after == noted  # the copy's owner is not noted
-    assert (
-        "This copy notes which pages and actions its visitors use"
-        in public_site(client).get("/").text
-    )
+    footer = public_site(client).get("/").text
+    assert "This copy notes which pages and actions its visitors use" in footer
+    assert "keeps each visitor's address for 30 days, to block programs" in footer
+    assert "anonymous" not in footer  # the address is kept: the code is not anonymous
+
+
+def test_the_address_of_a_visitor_is_kept_30_days_to_block_it(site) -> None:  # noqa: ANN001, F811
+    """One row for each visitor code: an IPv6 address by its /64 network; a row not seen for 30
+    days goes when the next visit is noted; a request with no address keeps none; delete takes
+    them all (design 12.5, 18 December 2026)."""
+    client, _, _, database = site
+    copy = public_site(client)
+    home = {"CF-Connecting-IP": "2001:db8:1:2::5", "user-agent": "Firefox"}
+    copy.get("/", headers=home)
+    copy.get("/about/how", headers=home)
+
+    def kept() -> dict[str, str]:
+        with psycopg.connect(database) as conn:
+            return dict(conn.execute("SELECT visitor, address FROM visitor_addresses").fetchall())
+
+    assert list(kept().values()) == ["2001:db8:1:2::"]
+    with psycopg.connect(database) as conn:
+        conn.execute(
+            "INSERT INTO visitor_addresses (visitor, address, last_at) "
+            "VALUES ('aaaaaaaaaaaa', '198.51.100.7', now() - interval '31 days')"
+        )
+    copy.get("/", headers={"CF-Connecting-IP": "203.0.113.20", "user-agent": "Chrome"})
+    assert sorted(kept().values()) == ["2001:db8:1:2::", "203.0.113.20"]
+    assert "aaaaaaaaaaaa" not in kept()
+    copy.get("/about/how")  # the test client's peer is no address: nothing kept
+    assert len(kept()) == 2
+    visits.delete(database)
+    assert kept() == {}
+
+
+class StandInVercel:
+    """A stand-in for the firewall of Vercel's REST API: the blocks of addresses it holds."""
+
+    def __init__(self) -> None:
+        self.ips: list[dict] = []
+        self.made = 0
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        assert (
+            request.url.params["projectId"] == "prj_x" and request.url.params["teamId"] == "team_x"
+        )
+        if request.method == "GET" and request.url.path == "/v1/security/firewall/config/active":
+            return httpx.Response(200, json={"ips": self.ips})
+        assert request.method == "PATCH" and request.url.path == "/v1/security/firewall/config"
+        body = json.loads(request.content)
+        if body["action"] == "ip.insert":
+            assert set(body["value"]) == {"hostname", "ip", "action", "notes"}
+            self.made += 1
+            self.ips.append({"id": f"ip_{self.made}", **body["value"]})
+        else:
+            assert body["action"] == "ip.remove" and body["value"] is None
+            self.ips = [one for one in self.ips if one["id"] != body["id"]]
+        return httpx.Response(200, json={})
+
+
+def test_the_copys_owner_blocks_a_visitors_address_on_vercel(site) -> None:  # noqa: ANN001, F811
+    """block takes a visitor code as /owner/visits shows it, or an address; it denies the address
+    on every domain of the project, once; unblock takes it away (18 December 2026)."""
+    client, _, _, database = site
+    public_site(client).get("/", headers={"CF-Connecting-IP": "203.0.113.20", "user-agent": "Bot"})
+    with psycopg.connect(database) as conn:
+        (code,) = conn.execute("SELECT visitor FROM visitor_addresses").fetchone()
+    vercel = StandInVercel()
+    api = httpx.Client(base_url="https://api.vercel.com", transport=httpx.MockTransport(vercel))
+
+    def run(what: str, given: str = "") -> tuple[int, list[str]]:
+        return visits.firewall(what, given, database, api, "team_x", "prj_x")
+
+    assert run("blocked") == (0, ["No address is blocked."])
+    assert run("block", code)[0] == 0
+    (one,) = vercel.ips
+    assert (one["ip"], one["hostname"], one["action"]) == ("203.0.113.20", "*", "deny")
+    assert one["notes"].startswith(f"Jevadu visitor {code}, blocked ")
+    assert run("block", code) == (0, ["203.0.113.20 is already blocked."]) and len(vercel.ips) == 1
+    assert run("block", "2001:db8:1:2::9")[0] == 0  # an IPv6 address: its /64 network
+    assert vercel.ips[1]["ip"] == "2001:db8:1:2::/64"
+    assert len(run("blocked")[1]) == 2
+    assert run("unblock", "203.0.113.20") == (0, ["203.0.113.20 is no longer blocked."])
+    assert run("unblock", "203.0.113.20")[0] == 1 and len(vercel.ips) == 1
+    assert run("block", "bbbbbbbbbbbb")[0] == 1  # a code with no kept address
+    assert run("block", "not an address")[0] == 1 and run("block")[0] == 1
+    assert len(vercel.ips) == 1
 
 
 def test_the_pitch_deck_link_is_noted_then_sends_on_to_the_file(site) -> None:  # noqa: ANN001, F811
