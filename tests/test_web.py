@@ -2305,10 +2305,30 @@ def test_a_hackathon_of_the_list_can_be_checked_and_registered(site) -> None:  #
     client, _, _, _ = site
     one = LISTED[0]
     page = client.get("/")
-    assert f'<option value="{one.key}">' in page.text
+    assert f'<option value="{one.key}"' in page.text
     check = client.get("/check", params={"repo": REPO, "event": one.key}, headers=HX)
     assert check.status_code == 200 and one.name in check.text
     assert one.key in check.text and "Register on Hedera testnet" in check.text
+
+
+def test_a_campus_narrows_the_check_of_its_hackathon(site) -> None:  # noqa: ANN001
+    """The Hedera Cross Campus Challenge 2026 is one hackathon of the list; its campuses are in a
+    list of their own, and a campus chosen with it gives the check the campus's days and key
+    (21 December 2026). A campus sent with another hackathon is left out."""
+    from hackathon_memory.hedera.listed import CROSS_CAMPUS
+
+    client, _, _, _ = site
+    fss = "listed/fss-campus-edition-2026"
+    page = client.get("/")
+    assert f'data-check-campus="{CROSS_CAMPUS}"' in page.text
+    assert f'<option value="{fss}">FSS (10 August to 8 December)</option>' in page.text
+    assert f'<option value="{fss}">FSS Campus' not in page.text  # not in the list of hackathons
+    asked = {"repo": REPO, "event": CROSS_CAMPUS, "campus": fss}
+    check = client.get("/check", params=asked, headers=HX)
+    assert check.status_code == 200 and "FSS Campus Edition 2026" in check.text
+    assert fss in check.text
+    whole = client.get("/check", params={**asked, "campus": ""}, headers=HX)
+    assert "Hedera Cross Campus Challenge 2026" in whole.text and fss not in whole.text
 
 
 def test_a_transaction_named_on_a_page_is_shown_as_one_action(site) -> None:  # noqa: ANN001
@@ -2524,6 +2544,30 @@ def test_the_hackathons_of_a_check_can_be_searched(site, chromium) -> None:  # n
     assert page.input_value("#check-event") == event
     assert page.input_value("#check-event-search") == ""  # the whole list is back
     assert any("Later Summit" in name for name in page.evaluate(shown))
+    page.context.close()
+
+
+@pytest.mark.browser
+def test_the_campus_list_follows_its_hackathon(site, chromium) -> None:  # noqa: ANN001
+    """The campuses of the Hedera Cross Campus Challenge 2026 show only while it is chosen, and a
+    hidden list sends nothing; a campus's name in the search box picks the challenge, then the
+    campus (21 December 2026)."""
+    from hackathon_memory.hedera.listed import CROSS_CAMPUS
+
+    client, _, _, _ = site
+    fss = "listed/fss-campus-edition-2026"
+    page = served(chromium, client, reduced_motion="reduce")
+    page.goto("http://site.test/")
+    campus = page.locator(f'[data-check-campus="{CROSS_CAMPUS}"]')
+    assert campus.is_hidden() and campus.locator("select").is_disabled()
+    page.select_option("#check-event", CROSS_CAMPUS)
+    assert campus.is_visible() and campus.locator("select").is_enabled()
+    page.select_option("#check-event", "none")
+    assert campus.is_hidden()
+    page.fill("#check-event-search", "fss")
+    page.press("#check-event-search", "Enter")
+    assert page.input_value("#check-event") == CROSS_CAMPUS
+    assert campus.locator("select").input_value() == fss
     page.context.close()
 
 

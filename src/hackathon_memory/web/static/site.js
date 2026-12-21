@@ -127,12 +127,38 @@
       search.value = "";
       searchHackathons(search);
     }
+    showCampuses(event.target.value);
     var other = event.target.value === "other";
     var days = document.querySelector("[data-check-days]");
     if (!days) return;
     days.hidden = !other;
     days.querySelectorAll("input").forEach(function (input) { input.required = other; });
   });
+
+  // The campuses of a hackathon held on many campuses (design 12.1, S3, 21 December 2026): their
+  // list shows only while that hackathon is chosen, and a hidden list sends nothing.
+  function showCampuses(chosen) {
+    document.querySelectorAll("[data-check-campus]").forEach(function (box) {
+      var shown = box.getAttribute("data-check-campus") === chosen;
+      var list = box.querySelector("select");
+      box.hidden = !shown;
+      list.disabled = !shown;
+      if (!shown) list.value = "";
+    });
+  }
+  if ($("check-event")) showCampuses($("check-event").value);
+
+  // The campus whose name holds all the words of the search box, in the list of this hackathon.
+  function campusOf(value, words) {
+    var box = document.querySelector('[data-check-campus="' + value + '"]');
+    if (!box || !words.length) return null;
+    var found = null;
+    box.querySelectorAll("option").forEach(function (option) {
+      var name = option.textContent.toLowerCase();
+      if (!found && option.value && words.every(function (word) { return name.indexOf(word) !== -1; })) found = option;
+    });
+    return found;
+  }
 
   // The box above the list of hackathons (design 12.1, S3): it keeps the hackathons whose name
   // holds its words and opens the list to show them; Enter picks the first, Escape empties the
@@ -145,7 +171,8 @@
     var kept = [];
     list.querySelectorAll("option").forEach(function (option) {
       if (option.value === "" || option.value === "none" || option.value === "other") return;
-      var name = option.textContent.toLowerCase();
+      // a hackathon held on many campuses is found by the name of a campus too
+      var name = (option.textContent + " " + (option.getAttribute("data-campuses") || "")).toLowerCase();
       var keep = words.every(function (word) { return name.indexOf(word) !== -1; });
       option.hidden = !keep;
       if (keep) kept.push(option);
@@ -167,10 +194,13 @@
     var list = $("check-event");
     if (event.key === "Enter") {
       event.preventDefault(); // the box picks a hackathon; it does not send the check
+      var words = event.target.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
       var first = searchHackathons(event.target)[0];
       if (first && list) {
         list.value = first.value;
         list.dispatchEvent(new Event("change", { bubbles: true }));
+        var campus = campusOf(first.value, words); // "fss" picks the challenge, then FSS
+        if (campus) campus.parentNode.value = campus.value;
       }
     } else if (event.key === "Escape" && event.target.value) {
       event.preventDefault();

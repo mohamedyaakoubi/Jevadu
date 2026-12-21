@@ -156,11 +156,25 @@
     <select class="form-select" id="check-event" name="event">
       <option value="">Find it in Jevadu's register on Hedera</option>
       <option value="none">None: show the facts, without judging dates</option>
+      {% set campus_names = {} %}{% for key, _, choices in campus_lists %}{% set _ = campus_names.update({key: choices | map(attribute="text") | join("; ")}) %}{% endfor %}
       {% for group in hackathon_groups(check_events or []) %}
-      <optgroup label="{{ group.label }}">{% for one in group.choices %}<option value="{{ one.value }}">{{ one.text }}</option>{% endfor %}</optgroup>
+      <optgroup label="{{ group.label }}">{% for one in group.choices %}<option value="{{ one.value }}"{% if one.value in campus_names %} data-campuses="{{ campus_names[one.value] }}"{% endif %}>{{ one.text }}</option>{% endfor %}</optgroup>
       {% endfor %}
       <option value="other">Other hackathon: enter its dates</option>
     </select>
+    {# A hackathon held on many campuses (design 12.1, S3): its campus is optional, and narrows the
+       days to the campus's own. Shown by the page's script when the hackathon is chosen; without
+       the script, each list stays shown and is used only with its hackathon. #}
+    {% for key, name, choices in campus_lists %}
+    <div class="hm-check-campus" data-check-campus="{{ key }}">
+      <label class="form-label" for="check-campus-{{ loop.index }}">University campus <span class="text-secondary">(optional)</span></label>
+      <select class="form-select" id="check-campus-{{ loop.index }}" name="campus" aria-describedby="check-campus-note-{{ loop.index }}">
+        <option value="">All campuses: the whole {{ name }}</option>
+        {% for one in choices %}<option value="{{ one.value }}">{{ one.text }}</option>{% endfor %}
+      </select>
+      <p class="form-text" id="check-campus-note-{{ loop.index }}">Each campus ran on its own days. Pick yours to judge the dates by your campus, not by the whole challenge.</p>
+    </div>
+    {% endfor %}
     <div class="hm-check-days" data-check-days hidden>
       <div><label class="form-label" for="check-start">Start date</label><input class="form-control" type="date" id="check-start" name="starts"></div>
       <div><label class="form-label" for="check-end">End date</label><input class="form-control" type="date" id="check-end" name="ends"></div>
