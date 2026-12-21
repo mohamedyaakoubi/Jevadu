@@ -60,6 +60,8 @@ def groups(
     coming: list[Choice] = []
     past = [(last, name, value, first) for value, name, first, last in collected]
     for one in by_hand:
+        if one.within is not None:  # a campus is chosen under its hackathon, in a list of its own
+            continue
         if one.last is not None and one.last < today:
             past.append((one.last, one.name, one.key, one.first))
             continue
@@ -73,3 +75,12 @@ def groups(
     found = [Group(label, tuple(each)) for label, each in ((RUNNING, running), (COMING, coming))]
     found += [Group(str(year), tuple(years[year])) for year in sorted(years, reverse=True)]
     return [group for group in found if group.choices]
+
+
+def campus_choices(campuses: Iterable[Listed]) -> tuple[Choice, ...]:
+    """The campuses of one hackathon, each with its own days: "FSS (10 August to 8 December)"."""
+    choices = []
+    for one in campuses:
+        year = one.last.year if one.last is not None else None
+        choices.append(Choice(one.key, f"{one.campus} ({days_of(one.first, one.last, year)})"))
+    return tuple(choices)

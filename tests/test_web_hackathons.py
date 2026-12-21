@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date
 
 from hackathon_memory.hedera.listed import Listed
-from hackathon_memory.web.hackathons import COMING, RUNNING, days_of, groups
+from hackathon_memory.web.hackathons import COMING, RUNNING, campus_choices, days_of, groups
 
 
 def test_the_days_leave_out_the_year_that_the_group_says() -> None:
@@ -53,3 +53,14 @@ def test_a_hackathon_by_hand_waits_in_coming_until_its_first_day() -> None:
     assert groups([], by_hand, today=date(2026, 8, 9))[0].label == COMING
     assert groups([], by_hand, today=date(2026, 8, 10))[0].label == RUNNING
     assert groups([], [], today=date(2026, 8, 10)) == []  # no empty group
+
+
+def test_a_campus_is_chosen_under_its_hackathon_not_in_the_list() -> None:
+    challenge = Listed("listed/many", "Many Campus Hack", date(2026, 7, 30), date(2026, 12, 10))
+    campus = Listed("listed/one", "One Campus Edition", date(2026, 8, 10), date(2026, 12, 8),
+                    within="listed/many", campus="One")  # fmt: skip
+    found = groups([], [challenge, campus], today=date(2026, 12, 21))
+    assert [[one.value for one in group.choices] for group in found] == [["listed/many"]]
+    assert found[0].choices[0].text == "Many Campus Hack (30 July to 10 December)"
+    assert campus_choices([campus])[0].text == "One (10 August to 8 December)"
+    assert campus_choices([campus])[0].value == "listed/one"

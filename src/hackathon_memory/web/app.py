@@ -1595,6 +1595,7 @@ def create_app(
         request: Request,
         repo: str = "",
         event: str = "",
+        campus: str = "",
         starts: str = "",
         ends: str = "",
         progress: str = "",
@@ -1612,6 +1613,7 @@ def create_app(
         and the ledger are asked at once (the button "Read again now"), if this repository was not
         read that way in the last 15 minutes; else it is a plain check, whose button says when."""
         name = "_check.html" if request.headers.get("HX-Request") == "true" else "check.html"
+        event = listed.narrowed(event, campus)  # from here on, the campus stands for its hackathon
         repository = submission.repository_link(repo[:300])
         if repository is None:
             return render(request, name, 400, problem=NOT_A_REPOSITORY)
@@ -2349,6 +2351,12 @@ def create_app(
         "hackathon_groups": lambda collected: hackathons.groups(
             collected, listed.LISTED, datetime.now(UTC).date()
         ),
+        # Each hackathon of the list held on many campuses, with its campuses (design 12.1, S3).
+        "campus_lists": [
+            (one.key, one.name, hackathons.campus_choices(listed.campuses(one.key)))
+            for one in listed.LISTED
+            if listed.campuses(one.key)
+        ],  # fmt: skip
         "github_reads": github_reads,
         "page_numbers": page_numbers,
         "measured_mode": evidence.mode_named,
