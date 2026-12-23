@@ -8,6 +8,11 @@ services:
     # Tags checked on Docker Hub on 9 October 2026: pg17 and pg18 exist. PostgreSQL 17 is
     # supported until 2029 and is offered by most hosts.
     image: pgvector/pgvector:pg17
+    # A small first process that takes in the children that lost their parent. Without it that is
+    # PostgreSQL itself: a health check that was cut off under a heavy load ended there with code 2,
+    # which PostgreSQL took for a crash of its own and started again (three times on 23 December
+    # 2026, in the middle of the tests).
+    init: true
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-hackathon}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}

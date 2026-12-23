@@ -124,6 +124,17 @@ def signs_of_life(conn: psycopg.Connection, ids: Sequence[int]) -> dict[int, tup
     return {row[0]: row[1:] for row in rows}
 
 
+def last_signs(conn: psycopg.Connection, ids: Sequence[int]) -> dict[int, tuple]:
+    """For each project, only what decides its life (design 7.4): the end of its event, the last
+    push of its code and the last activity of its own ids. For the facts of every project."""
+    rows = conn.execute(
+        OWN + "SELECT id, ends_on, last_push_at, last_activity "  # noqa: S608  (fixed text)
+        "FROM (" + _SIGNS + ") AS signs",
+        (list(ids),),
+    ).fetchall()
+    return {row[0]: row[1:] for row in rows}
+
+
 def cards(conninfo: str, hits: Sequence[Hit], *, now: datetime | None = None) -> list[ResultCard]:
     """The facts of each project that was found, in the order of the hits."""
     now = now or datetime.now(UTC)

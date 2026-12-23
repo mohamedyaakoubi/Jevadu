@@ -161,7 +161,8 @@ def facts(
         rows = conn.execute(
             "SELECT p.id, e.id, e.name, "  # noqa: S608  (fixed text)
             "coalesce(extract(year FROM e.ends_on), extract(year FROM e.starts_at), e.year)::int, "
-            "p.proof_status, c.fields -> 'category', p.prize_state, p.entry_kind, "
+            "p.proof_status, CASE WHEN c.fields #>> '{category,state}' = %s "
+            "THEN c.fields #> '{category,value}' END, p.prize_state, p.entry_kind, "
             "(SELECT coalesce(array_agg(DISTINCT f.kind ORDER BY f.kind), '{}') "
             " FROM hedera_ids h JOIN id_checks ic ON ic.hedera_id = h.id AND ic.status = ANY(%s) "
             " JOIN ledger_facts f ON f.entity_id = h.entity_id AND f.network = ic.network "
@@ -175,9 +176,9 @@ def facts(
             "LEFT JOIN repositories r ON r.id = p.repository_id "
             + CARD_OF_PROJECT
             + "ORDER BY p.id",
-            (list(seen.CONFIRMED), list(KINDS), list(models), version, list(models)),
+            (KEPT, list(seen.CONFIRMED), list(KINDS), list(models), version, list(models)),
         ).fetchall()
-        signs = listing.signs_of_life(conn, [row[0] for row in rows])
+        signs = listing.last_signs(conn, [row[0] for row in rows])
         organisers = dict(conn.execute(
             "SELECT e.id, CASE WHEN e.site = %s THEN %s"
             " WHEN e.site = %s THEN regexp_replace(e.name, %s, '') ELSE ("
@@ -190,12 +191,11 @@ def facts(
     found = []
     for (project_id, event_id, event_name, year, proof, category, prize, entry, kinds, code_read,
          services, packages) in rows:  # fmt: skip
-        end, _, _, last_push, last_activity, *_ = signs[project_id]
+        end, last_push, last_activity = signs[project_id]
         life = life_of(event_end=end, last_push=last_push, last_ledger_activity=last_activity,
                        now=now)  # fmt: skip
-        kept = category and category.get("state") == KEPT and category.get("value")
         found.append(Facts(project_id, str(event_id), event_name, str(year) if year else "",
-                           kept or "", proof or NOT_CHECKED, life.status, prize, entry,
+                           category or "", proof or NOT_CHECKED, life.status, prize, entry,
                            tuple(kinds), code_read, tuple(services), tuple(packages),
                            organisers.get(event_id) or "",
                            YES if project_id in on_main else NO))  # fmt: skip

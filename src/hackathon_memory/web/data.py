@@ -369,21 +369,30 @@ def summaries(
     conninfo: str, project_ids: Sequence[int], *, models: Sequence[str], version: str
 ) -> dict[int, Summary]:
     """For each project: the model's sentence "what it does" when its card keeps it, otherwise
-    the short line, otherwise the first sentence of the first text of the page."""
+    the short line, otherwise the first sentence of the first text of the page. The texts of the
+    page come only for a project whose card keeps no sentence (23 December 2026: with every text
+    and the quotes of every sentence, the graph read 1.8 MB for its 933 lines)."""
     with psycopg.connect(conninfo) as conn:
         rows = conn.execute(
-            "SELECT p.id, coalesce(p.short_line, ''), "  # noqa: S608  (fixed text)
-            "coalesce((SELECT s.body FROM sections s WHERE s.project_id = p.id "
-            "ORDER BY s.position LIMIT 1), ''), c.fields -> 'what_it_does' "
-            "FROM projects p " + CARD_OF_PROJECT + "WHERE p.id = ANY(%s)",
-            (list(models), version, list(models), list(project_ids)),
+            "SELECT p.id, said.line, said.label, "  # noqa: S608  (fixed text)
+            "CASE WHEN said.line IS NULL THEN coalesce(p.short_line, '') END, "
+            "CASE WHEN said.line IS NULL THEN coalesce((SELECT s.body FROM sections s "
+            "WHERE s.project_id = p.id ORDER BY s.position LIMIT 1), '') END "
+            "FROM projects p " + CARD_OF_PROJECT + "LEFT JOIN LATERAL (SELECT "
+            "c.fields #> '{what_it_does,value}' AS line, "
+            "c.fields #>> '{what_it_does,label}' AS label "
+            "WHERE c.fields #>> '{what_it_does,state}' = %s "
+            "AND c.fields #> '{what_it_does,value}' NOT IN ('null', '\"\"', '[]')) said ON true "
+            "WHERE p.id = ANY(%s)",
+            (list(models), version, list(models), KEPT, list(project_ids)),
         ).fetchall()
     found = {}
-    for project_id, short_line, first_text, field in rows:
-        if field and field.get("state") == KEPT and field.get("value"):
-            found[project_id] = Summary(field["value"], "model", field.get("label"))
+    for project_id, line, label, short_line, first_text in rows:
+        if line:
+            found[project_id] = Summary(line, "model", label)
         else:
-            found[project_id] = Summary(short_line.strip() or first_sentence(first_text), "page",
+            found[project_id] = Summary((short_line or "").strip()
+                                        or first_sentence(first_text or ""), "page",
                                         None)  # fmt: skip
     return found
 
