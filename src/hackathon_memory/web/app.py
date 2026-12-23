@@ -1023,7 +1023,7 @@ def create_app(
         order = [pid for pid in ids if pid in kept]
         if len(order) < 2:
             return None, GRAPH_TOO_FEW, {}
-        found, centres, nearest, typical = grouped(conninfo, order, model)
+        made = grouped(conninfo, order, model)
         rows = {row.project_id: row for row in facts_of(conninfo, order)}
         (members,) = data.members(conninfo, [order])
         named = {member.project_id: member for member in members}
@@ -1039,8 +1039,8 @@ def create_app(
             except (*FAILED_CALLS, BudgetExceeded):
                 distance = None
         built = graph.build(
-            order, found, ranked=bool(idea), distance=distance, typical=typical,
-            nearest=nearest, centres=centres,
+            order, made.groups, ranked=bool(idea), distance=distance, typical=made.typical,
+            nearest=made.nearest, centres=made.centres,
             categories={pid: row.category for pid, row in rows.items()},
             names={pid: member.name for pid, member in named.items()},
             linked=seen.came_back(conninfo), left_out=len(ids) - len(order),
@@ -1055,21 +1055,15 @@ def create_app(
                  for pid in order if pid in named}  # fmt: skip
         return built, None, about
 
-    def grouped(conninfo: str, order: list[int], model: str) -> tuple:
-        """The groups of the projects of `order` (design 8.6), their most central projects, the
-        closest project of each, and how close each is to the most central one of its group.
-        Kept for GRAPH_SECONDS under the list and the model."""
+    def grouped(conninfo: str, order: list[int], model: str) -> closeness.Grouping:
+        """The groups of the projects of `order` (design 8.6), kept for GRAPH_SECONDS under the
+        list and the model."""
         key = (model, tuple(order))
         kept = graphs.get(key)
         if kept is not None and time.monotonic() - kept[0] < GRAPH_SECONDS:
             return kept[1]
         pairs = closeness.similarities(conninfo, order, model=model)
-        found = closeness.groups(order, pairs, graph.group_count(len(order)))
-        centres = [closeness.central(group, pairs) for group in found]
-        typical = {pid: closeness.similarity(pairs, pid, centre)
-                   for group, centre in zip(found, centres, strict=True)
-                   for pid in group if pid != centre}  # fmt: skip
-        made = (found, centres, closeness.nearest(order, pairs), typical)
+        made = closeness.grouping(order, pairs, graph.group_count(len(order)))
         while len(graphs) >= GRAPHS_KEPT:
             graphs.pop(next(iter(graphs)))  # the oldest first
         graphs[key] = (time.monotonic(), made)

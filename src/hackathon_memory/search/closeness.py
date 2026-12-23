@@ -15,6 +15,7 @@ project alone.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 
 import psycopg
 
@@ -71,6 +72,26 @@ def central(group: Sequence[int], pairs: Pairs) -> int:
         return group[0]
     return max(group, key=lambda pid: sum(similarity(pairs, pid, other)
                                           for other in group if other != pid))  # fmt: skip
+
+
+@dataclass(frozen=True)
+class Grouping:
+    """The groups of one list, and how its projects stand in them."""
+
+    groups: list[list[int]]
+    centres: list[int]  # the most central project of each group
+    nearest: dict[int, int]  # the closest project of the list to each project
+    typical: dict[int, float]  # how close each is to the most central one of its group; not itself
+
+
+def grouping(ids: Sequence[int], pairs: Pairs, count: int) -> Grouping:
+    """The projects of `ids` in `count` groups, with what the graph shows of each (design 8.6)."""
+    found = groups(ids, pairs, count)
+    centres = [central(group, pairs) for group in found]
+    typical = {pid: similarity(pairs, pid, centre)
+               for group, centre in zip(found, centres, strict=True)
+               for pid in group if pid != centre}  # fmt: skip
+    return Grouping(found, centres, nearest(ids, pairs), typical)
 
 
 def groups(ids: Sequence[int], pairs: Pairs, count: int) -> list[list[int]]:
