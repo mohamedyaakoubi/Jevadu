@@ -76,6 +76,7 @@ button:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
 (function () {
   "use strict";
   var CLICK = "Cloudflare asks for one click: tick the box above.";
+  var WAITED = "Nobody ticked the box in time. Press Refresh in it, then tick it.";
   var CHECKING = "Checking your browser. This usually takes a few seconds.";
   var BLOCKED = "Cloudflare's check could not load. An extension of your browser, or your network, may block it.";
   var STOPPED = "Cloudflare's check could not finish. An extension of your browser, or your network, may stop it.";
@@ -89,7 +90,7 @@ button:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
   var data = document.body.dataset;
   var words = document.getElementById("words"), ways = document.getElementById("ways");
   var without = document.getElementById("without");
-  var opened = Date.now(), tries = 0, widget = null, late = 0;
+  var opened = Date.now(), tries = 0, widget = null, late = 0, waited = false;
 
   // The check cannot run here: try again, or go in without it. The server takes the second only
   // some seconds after it made this page, so the two ways show once it does.
@@ -133,8 +134,17 @@ button:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
         action: "visitor",
         theme: document.documentElement.getAttribute("data-bs-theme"),
         callback: sent,
-        "before-interactive-callback": function () { window.clearTimeout(late); words.textContent = CLICK; },
-        "after-interactive-callback": function () { words.textContent = CHECKING; },
+        // An unticked box waits for somebody. By default it starts a new check by itself after about
+        // two minutes, and a browser that nobody was using was let in that way (23 December 2026).
+        "refresh-timeout": "manual",
+        "timeout-callback": function () { waited = true; words.textContent = WAITED; },
+        "before-interactive-callback": function () {
+          window.clearTimeout(late);
+          waited = false;
+          words.textContent = CLICK;
+        },
+        // It also comes right after a timeout, whose words then stay (measured on 23 December 2026).
+        "after-interactive-callback": function () { if (!waited) words.textContent = CHECKING; },
         "error-callback": function () { stuck(STOPPED); return true; },
         "unsupported-callback": function () { stuck(UNSUPPORTED); }
       });
