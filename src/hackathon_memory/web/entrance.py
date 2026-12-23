@@ -12,6 +12,12 @@ entrance. It also keeps for which visitor Cloudflare said yes (web/public.py: an
 browser's name): Gemini, GitHub and Hedera take it from that visitor only, so that another address
 passes the check again before it gets an allowance of its own.
 
+A pass holds for half an hour, as Cloudflare's own does by default ("the cf_clearance cookie has a
+lifetime of 30 minutes. Cloudflare recommends a setting between 15 and 45 minutes",
+developers.cloudflare.com/cloudflare-challenges, read on 23 December 2026). It held a day at
+first: a person could have passed once and left a program in the same browser for the day. When it
+ends, the check runs again behind the page that is open.
+
 Cloudflare can also stand in front of a whole site and show a page of its own. Every request then
 goes through its proxy: "An extra proxy adds a network hop and can hide the visitor's IP address
 from Vercel Firewall" (vercel.com/docs/security/reverse-proxy, read on 23 December 2026). Here
@@ -19,8 +25,9 @@ only the check goes to Cloudflare, from the visitor's browser, and the pages kee
 from the host.
 
 A check that cannot run locks nobody out. When the browser or its network blocks it, or when
-Cloudflare does not answer, the visitor may go in after a few seconds with a short pass: the pages
-open, and Gemini, GitHub and Hedera stay closed until the check says yes.
+Cloudflare does not answer, the visitor may go in after a few seconds without it: the pages
+open, and Gemini, GitHub and Hedera stay closed until the check says yes. A visitor may do so a few
+times and no more (web/public.py, ALLOWANCE), or a program would come in that way for ever.
 """
 
 from __future__ import annotations
@@ -29,7 +36,7 @@ import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from hackathon_memory.web.public import PASS_HOURS, Visitor
+from hackathon_memory.web.public import Visitor
 from hackathon_memory.web.sealed import seal, unseal
 from hackathon_memory.web.visits import PITCH_DECK
 
@@ -42,9 +49,9 @@ FROM_SECONDS = 60
 # runs the check again (site.js, enterAgain).
 HEADER = "X-Jevadu-Entrance"
 CLOSED = "closed"
-PERSON, SHORT = "person", "short"  # Cloudflare said yes; or the check could not run
-SECONDS = {PERSON: PASS_HOURS * 3600, SHORT: 30 * 60}
-WAIT_SECONDS = 8  # before a visitor whose check cannot run may go in with a short pass
+PERSON, UNCHECKED = "person", "unchecked"  # Cloudflare said yes; or the check could not run
+SECONDS = {PERSON: 30 * 60, UNCHECKED: 30 * 60}
+WAIT_SECONDS = 8  # before a visitor whose check cannot run may go in without it
 PAGE_SECONDS = 3600  # how long the time written in an entrance page is taken
 # What a visitor with no pass still reaches: the check itself, the site's own files, what the
 # scripts of the copy's owner ask, what is written for robots, and the link of the pitch deck.
@@ -82,7 +89,7 @@ def _purpose(what: str, agent: str) -> str:
 
 
 def pass_for(who: Visitor, agent: str, kind: str, secret: str, now: float) -> str:
-    """The pass of one visitor, PERSON or SHORT, for as long as its kind holds; `agent` is the
+    """The pass of one visitor, PERSON or UNCHECKED, for as long as its kind holds; `agent` is the
     name that the browser gives itself."""
     record = {"kind": kind, "until": now + SECONDS[kind], "of": who.key[:16]}
     return seal(record, secret, _purpose("entrance", agent))

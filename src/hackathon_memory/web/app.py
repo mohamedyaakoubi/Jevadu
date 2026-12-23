@@ -701,7 +701,8 @@ def create_app(
             "sitekey": settings.turnstile_site_key,
             "page": entrance.opened_at(browser_of(request), salt, time.time()),
             "wait_seconds": entrance.WAIT_SECONDS,
-            "short_minutes": entrance.SECONDS[entrance.SHORT] // 60,
+            "unchecked_minutes": entrance.SECONDS[entrance.UNCHECKED] // 60,
+            "unchecked_times": public_copy.ALLOWANCE[public_copy.UNCHECKED],
         }
         # the links of the site answer as pages, so that a preview of one shows its description
         status = 200 if known else 404
@@ -816,7 +817,8 @@ def create_app(
         at once (web/turnstile.py). 204 when the visitor is a person, kept for PASS_HOURS; 403
         when Cloudflare says no, and the page asks the widget for a new token; 503 when
         Cloudflare or the database cannot answer. From the entrance's page, which cannot run the
-        check, `page` in place of a token: 204 and a short pass, once the page has waited."""
+        check, `page` in place of a token: 204 and a pass without the check, once the page has
+        waited; 429 when the visitor has used all of these."""
         if not asks_person or limits is None:
             raise StarletteHTTPException(404)
         form = parse_qs((await request.body()).decode("utf-8", "replace"))
@@ -825,7 +827,9 @@ def create_app(
         if page and who is not None and entrance_kept:
             if not entrance.has_waited(page, browser_of(request), salt, time.time()):
                 return Response(status_code=403)
-            answer = let_in(request, who, entrance.SHORT)
+            if not await run_in_threadpool(limits.take, public_copy.UNCHECKED, who):
+                return Response(status_code=429)
+            answer = let_in(request, who, entrance.UNCHECKED)
         else:
             answer = await run_in_threadpool(person_kept, request, who, token)
         came_from = visits.referrer_of({"referer": (form.get("from") or [""])[0]},

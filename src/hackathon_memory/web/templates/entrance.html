@@ -65,11 +65,11 @@ button:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
   <div class="check" id="check"></div>
   <p id="words" role="status">Checking your browser. This usually takes a few seconds.</p>
   <noscript><p>This check needs JavaScript. Turn it on for this site, then reload the page.</p></noscript>
-  <p class="quiet">Cloudflare checks that you are a person and not a program. Jevadu then remembers it for a day.</p>
+  <p class="quiet">Cloudflare checks that you are a person and not a program.</p>
   <div class="ways" id="ways" hidden>
     <button type="button" class="main" id="again">Try again</button>
     <button type="button" id="without">Open Jevadu without the check</button>
-    <p class="quiet" id="without-words">Without it, you can read and search for {{ short_minutes }} minutes. Gemini, the check of a repository and the register stay closed until the check works.</p>
+    <p class="quiet" id="without-words">Without it, you can read and search for {{ unchecked_minutes }} minutes, {{ unchecked_times }} times at most. Gemini, the check of a repository and the register stay closed until the check works.</p>
   </div>
 </main>
 <script>
@@ -83,6 +83,7 @@ button:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
   var UNSUPPORTED = "This browser cannot run Cloudflare's check.";
   var NO_ANSWER = "The check got no answer.";
   var SLOW = "The check takes longer than usual.";
+  var ALL_USED = "You have opened Jevadu without the check {{ unchecked_times }} times. From now on, only the check opens it.";
   var NOT_KEPT = "The check passed, but your browser did not keep it. Allow cookies for this site, then try again.";
   var TRIES = 3, LATE = 20000;
   var data = document.body.dataset;
@@ -97,6 +98,10 @@ button:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
     words.textContent = text;
     window.setTimeout(function () { ways.hidden = false; },
       Math.max(0, (Number(data.wait) + 0.5) * 1000 - (Date.now() - opened)));
+  }
+  function checkOnly() {
+    without.hidden = true;
+    document.getElementById("without-words").hidden = true;
   }
   // The same address again, now with the pass. The entry of the history remembers that it was
   // given: a browser that keeps no cookie would otherwise come back here without end. The site's
@@ -144,14 +149,15 @@ button:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
   without.addEventListener("click", function () {
     without.disabled = true;
     send({ page: data.page }).then(function (answer) {
-      if (answer.status === 204) goIn(); else window.location.reload();
+      if (answer.status === 204) goIn();
+      else if (answer.status === 429) { checkOnly(); stuck(ALL_USED); }
+      else window.location.reload();
     }).catch(function () { without.disabled = false; stuck(NO_ANSWER); });
   });
 
   var before = window.history.state;
   if (before && before.entered && Date.now() - before.entered < 60000) {
-    without.hidden = true; // it is kept by a cookie too
-    document.getElementById("without-words").hidden = true;
+    checkOnly(); // a pass without the check is kept by a cookie too
     stuck(NOT_KEPT);
     return;
   }

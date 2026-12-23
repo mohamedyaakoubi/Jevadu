@@ -1332,10 +1332,10 @@
     window.location.reload();
   }
   // On the public copy a visitor passes Cloudflare's check before the first page (web/entrance.py).
-  // The pass may end while a page stays open, after a day or when the visitor's address changes: the
-  // server then answers what the page asks with the header X-Jevadu-Entrance. The check runs again
-  // behind the page, and what was asked is asked again by itself; when the check cannot say yes,
-  // the whole page is asked again, where the entrance says what to do (23 December 2026).
+  // The pass holds for half an hour, so it may end while a page stays open: the server then answers
+  // what the page asks with the header X-Jevadu-Entrance. The check runs again behind the page, and
+  // what was asked is asked again by itself; when the check cannot say yes, the whole page is asked
+  // again, where the entrance says what to do (23 December 2026).
   function entranceClosed(value) { return value === "closed"; }
   var afterEntrance = []; // what was asked while the check runs
   function enterAgain(again) {
@@ -1350,6 +1350,8 @@
       failed: function () { window.location.reload(); }
     });
   }
+  // The part that talks with wallets (sign.js) asks by itself: it says so when it is stopped.
+  document.addEventListener("jevadu:entrance", function () { enterAgain(null); });
   document.addEventListener("htmx:beforeSwap", function (event) {
     if (event.detail.xhr.getResponseHeader("x-vercel-mitigated") === "challenge") {
       event.detail.shouldSwap = false;

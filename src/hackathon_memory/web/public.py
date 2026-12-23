@@ -47,12 +47,13 @@ from hackathon_memory.finops.budget import BudgetExceeded
 from hackathon_memory.finops.meter import Tags
 
 AI, REGISTER = "ai", "register"  # the switches, off until turned on
-EMBED, CHECK, REFRESH = "embed", "check", "refresh"
+EMBED, CHECK, REFRESH, UNCHECKED = "embed", "check", "refresh", "unchecked"
 SWITCHES = (AI, REGISTER)
 # What one visitor may do, one time and for good, besides asking Gemini (PUBLIC_AI_PER_VISITOR):
 # ideas read by meaning (an embedding costs about two thousandths of a cent: this count only stops
-# a program that would ask for thousands), checks, readings again and registrations.
-ALLOWANCE = {EMBED: 200, CHECK: 10, REFRESH: 10, REGISTER: 3}
+# a program that would ask for thousands), checks, readings again, registrations, and openings of
+# the pages without the check of the entrance, when it cannot run (web/entrance.py).
+ALLOWANCE = {EMBED: 200, CHECK: 10, REFRESH: 10, REGISTER: 3, UNCHECKED: 3}
 # One address holds the allowances of at most this many visitors: a campus behind one address, or
 # one person who changes the name of the browser.
 SHARED = 25

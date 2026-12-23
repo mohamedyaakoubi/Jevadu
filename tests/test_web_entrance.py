@@ -13,11 +13,16 @@ import psycopg
 import pytest
 from pydantic import SecretStr
 from test_web import (  # noqa: F401  (the fixtures of the website's tests)
+    COMMIT,
     SEARCH,
+    check_in_window,
     checkable,
     chromium,
+    fake_metamask,
+    metamask_signature,
     own_id,
     served,
+    signing_account,
     site,
 )
 from test_web_public import (
@@ -167,7 +172,9 @@ def test_a_visit_says_once_where_the_visitor_came_from(site) -> None:  # noqa: A
 # ----------------------------------------------------------------------------- with a pass
 
 
-def test_cloudflare_saying_yes_opens_the_pages_for_a_day(site, monkeypatch) -> None:  # noqa: ANN001, F811
+def test_cloudflare_saying_yes_opens_the_pages_for_half_an_hour(site, monkeypatch) -> None:  # noqa: ANN001, F811
+    """Not for a day: a person could pass once and leave a program in the same browser. No page
+    says how long it holds."""
     client, _, _, database = site
     cloudflare = Cloudflare()
     copy = entered_by(client, cloudflare)
@@ -175,16 +182,18 @@ def test_cloudflare_saying_yes_opens_the_pages_for_a_day(site, monkeypatch) -> N
     assert answer.status_code == 204
     assert cloudflare.asked == [{"secret": [SECRET], "response": [TOKEN]}]
     cookie = cookie_of(answer).lower()
-    assert cookie.startswith(f"{entrance.COOKIE}=") and "max-age=86400" in cookie
+    assert cookie.startswith(f"{entrance.COOKIE}=") and "max-age=1800" in cookie
     assert "httponly" in cookie and "samesite=lax" in cookie and "path=/" in cookie
     page = copy.get("/")
     assert "Pebble Pay" in page.text and CHECKING not in page.text
     assert 'id="person-check"' not in page.text  # nothing more to ask
-    assert "One cookie remembers for a day" in page.text  # the foot of the page says so
+    assert "One cookie remembers that you passed" in page.text  # the foot of the page says so
+    for text in (page.text, entered_by(client, Cloudflare()).get("/").text):
+        assert "for a day" not in text and "once a day" not in text
     with psycopg.connect(database) as conn:  # the pass is the browser's: no row is written
         assert conn.execute("SELECT count(*) FROM visitor_passes").fetchone()[0] == 0
     kept = with_kept(copy)
-    later(monkeypatch, 24 * 3600 - 60)
+    later(monkeypatch, 1800 - 60)
     assert "Pebble Pay" in copy.get("/", headers=kept).text
     later(monkeypatch, 120)
     assert CHECKING in copy.get("/", headers=kept).text
@@ -256,9 +265,9 @@ def test_cloudflare_saying_no_or_nothing_gives_no_pass(site) -> None:  # noqa: A
 
 
 def test_a_check_that_cannot_run_locks_nobody_out(site, monkeypatch) -> None:  # noqa: ANN001, F811
-    """After a few seconds on the entrance's page, a visitor whose check cannot run goes in with a
-    short pass: the pages open, what asks for a person stays closed, and the page runs the check
-    again by itself."""
+    """After a few seconds on the entrance's page, a visitor whose check cannot run goes in without
+    it: the pages open, what asks for a person stays closed, and the page runs the check again by
+    itself."""
     client, _, ids, _ = site
     copy = entered_by(client, Cloudflare())
     mark = page_mark(copy.get("/").text)
@@ -278,7 +287,31 @@ def test_a_check_that_cannot_run_locks_nobody_out(site, monkeypatch) -> None:  #
     assert 'id="person-check"' not in copy.get("/").text
 
 
-def test_a_short_pass_ends_after_half_an_hour_and_an_old_page_gives_none(site, monkeypatch) -> None:  # noqa: ANN001, F811
+def test_the_pages_open_without_the_check_three_times_and_no_more(site, monkeypatch) -> None:  # noqa: ANN001, F811
+    """Or a program would come in that way for ever. The check itself still opens them."""
+    client, _, _, database = site
+    copy = entered_by(client, Cloudflare())
+    for _ in range(3):
+        mark = page_mark(copy.get("/").text)
+        later(monkeypatch, 60)
+        assert copy.post("/person-check", data={"page": mark}).status_code == 204
+        assert "Pebble Pay" in copy.get("/").text
+        copy.cookies.clear()
+    mark = page_mark(copy.get("/").text)
+    later(monkeypatch, 60)
+    refused = copy.post("/person-check", data={"page": mark})
+    assert refused.status_code == 429 and "set-cookie" not in refused.headers
+    assert CHECKING in copy.get("/").text
+    with psycopg.connect(database) as conn:
+        counted = conn.execute(
+            "SELECT count FROM visitor_uses WHERE scope = 'visitor' AND kind = 'unchecked'"
+        ).fetchall()
+    assert counted == [(3,)]
+    assert copy.post("/person-check", data={"token": TOKEN}).status_code == 204
+    assert "Pebble Pay" in copy.get("/").text
+
+
+def test_without_the_check_the_pages_close_after_half_an_hour(site, monkeypatch) -> None:  # noqa: ANN001, F811
     client, _, _, _ = site
     copy = entered_by(client, Cloudflare())
     mark = page_mark(copy.get("/").text)
@@ -400,6 +433,47 @@ def test_a_browser_that_blocks_cloudflare_can_still_come_in(site, chromium, monk
     page.locator("#without").click()
     page.wait_for_selector("#results")
     assert page.url == "http://site.test/?page=1"
+    page.context.close()
+
+
+@pytest.mark.browser
+def test_the_last_opening_without_the_check_is_said(site, chromium, monkeypatch) -> None:  # noqa: ANN001, F811
+    monkeypatch.setattr(entrance, "WAIT_SECONDS", 0)
+    monkeypatch.setattr(public.Limits, "take", lambda *_: False)  # as if all were used
+    client, _, _, _ = site
+    page = served(chromium, entered_by(client, Cloudflare()), **WIDE)
+    played(page, None)
+    page.goto("http://site.test/")
+    page.locator("#without").click()
+    page.wait_for_selector("#words:has-text('without the check 3 times')")
+    page.wait_for_selector("#again:visible")
+    assert page.locator("#without").is_hidden() and page.locator("#without-words").is_hidden()
+    page.context.close()
+
+
+@pytest.mark.browser
+def test_a_wallet_connected_after_the_pass_ended_says_so(site, chromium) -> None:  # noqa: ANN001, F811
+    """The script of the wallets asks the server by itself, outside htmx: the box says that the
+    pass has ended, the check runs, and the next press of the button connects the wallet."""
+    client, _, _, database = site
+    public.turn(database, public.REGISTER, True)
+    event = checkable(database)
+    key, account, address = signing_account(client)
+    cloudflare = Cloudflare()
+    copy = entered_by(client, cloudflare)
+    page = served(chromium, copy, reduced_motion="reduce")
+    played(page, GIVES_TOKENS)
+    signatures = {COMMIT: metamask_signature(key, "ethglobal.com/sample-event")}
+    page.add_init_script(fake_metamask(address, signatures))
+    check_in_window(page, event)
+    copy.cookies.clear()
+    page.locator("[data-sign-with=evm]").click()
+    page.wait_for_selector(".hm-sign-status:has-text('Your pass for this site has ended')")
+    page.wait_for_selector(".hm-person-note:has-text('You can try again now')")
+    assert len(cloudflare.asked) == 2
+    page.locator("[data-sign-with=evm]").click()
+    page.wait_for_selector(".hm-sign-status[data-state=done]")
+    assert page.locator("[name=signer]").input_value() == account
     page.context.close()
 
 
