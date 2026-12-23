@@ -1,0 +1,167 @@
+<!doctype html>
+{% import "_parts.html" as parts %}
+{# The entrance of the public copy (web/entrance.py; design 12.1, S11): Cloudflare's Turnstile before
+   the first page. It reads nothing of the collection. Its look is that of the site's first screen;
+   the site's own stylesheet weighs 635 KB, so the few rules it needs are written here, with the
+   site's colours, and the files of the page that comes next are fetched while the check runs. #}
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Jevadu</title>
+<meta name="description" content="{{ DESCRIPTION }}">
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://challenges.cloudflare.com">
+<style>
+@font-face { font-family: "IBM Plex Sans"; font-weight: 400; font-display: swap; src: url("/static/vendor/ibm-plex-sans-400.woff2") format("woff2"); }
+@font-face { font-family: "IBM Plex Sans"; font-weight: 700; font-display: swap; src: url("/static/vendor/ibm-plex-sans-700.woff2") format("woff2"); }
+:root { color-scheme: light; --page: #fafaf9; --surface: #fff; --text: #44403c; --quiet: #78716c; --edge: #e7e5e4; --main: #007654; --on-main: #fafafa; }
+[data-bs-theme="dark"] { color-scheme: dark; --page: #1c1917; --surface: #292524; --text: #dad7d3; --quiet: #aeaaa5; --edge: #44403c; --main: #98b8f2; --on-main: #1c1917; }
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--page); color: var(--text); font: 400 0.9375rem/1.5 "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 32rem; padding: 1.5rem; text-align: center; }
+.mark { width: 72px; height: 72px; }
+.mk-back { fill: none; stroke: currentColor; stroke-width: 1.6; opacity: 0.45; }
+.mk-middle { fill: var(--surface); stroke: currentColor; stroke-width: 1.6; opacity: 0.8; }
+.mk-front { fill: currentColor; }
+.mk-lines { fill: none; stroke: var(--surface); stroke-width: 2.2; stroke-linecap: round; }
+.mk-seal { fill: #d1562b; }
+h1 { margin: 1rem 0 0.25rem; font-size: 2.25rem; line-height: 1.2; font-weight: 700; letter-spacing: -0.02em; }
+p { margin: 0; text-wrap: balance; }
+.quiet { color: var(--quiet); }
+.check { width: 300px; min-height: 65px; margin: 2rem auto 0.875rem; line-height: 0; }
+#words { margin-bottom: 0.375rem; }
+.ways { margin-top: 1.25rem; }
+.ways .quiet { margin-top: 0.75rem; }
+button { margin: 0 0.25rem 0.5rem; padding: 0.4375rem 1rem; border: 1px solid var(--edge); border-radius: 6px; background: var(--surface); color: var(--text); font: inherit; cursor: pointer; }
+button.main { border-color: var(--main); background: var(--main); color: var(--on-main); }
+button:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
+[hidden] { display: none; }
+</style>
+<noscript><style>#words, #check { display: none; }</style></noscript>
+<script>
+/* Before the page is drawn: the theme chosen on the site, or else the look of the computer. */
+(function () {
+  var chosen = null;
+  try { chosen = window.localStorage.getItem("hm-theme"); } catch (error) { /* nothing is kept */ }
+  var dark = chosen === "dark" || chosen === "light" ? chosen === "dark" :
+    window.matchMedia("(prefers-color-scheme: dark)").matches;
+  document.documentElement.setAttribute("data-bs-theme", dark ? "dark" : "light");
+})();
+</script>
+<link rel="prefetch" as="style" href="/static/vendor/tabler.min.css">
+<link rel="prefetch" as="style" href="/static/vendor/tabler-themes.min.css">
+<link rel="prefetch" as="style" href="{{ static_url('style.css') }}">
+<link rel="prefetch" as="script" href="/static/vendor/htmx.min.js">
+<link rel="prefetch" as="script" href="/static/vendor/chart.umd.js">
+<link rel="prefetch" as="script" href="{{ static_url('site.js') }}">
+</head>
+<body data-sitekey="{{ sitekey }}" data-page="{{ page }}" data-wait="{{ wait_seconds }}">
+<main>
+  {{ parts.brand_mark("mark") }}
+  <h1>Jevadu</h1>
+  <p class="quiet">{{ TAGLINE }}</p>
+  <div class="check" id="check"></div>
+  <p id="words" role="status">Checking your browser. This usually takes a few seconds.</p>
+  <noscript><p>This check needs JavaScript. Turn it on for this site, then reload the page.</p></noscript>
+  <p class="quiet">Cloudflare checks that you are a person and not a program. Jevadu then remembers it for a day.</p>
+  <div class="ways" id="ways" hidden>
+    <button type="button" class="main" id="again">Try again</button>
+    <button type="button" id="without">Open Jevadu without the check</button>
+    <p class="quiet" id="without-words">Without it, you can read and search for {{ short_minutes }} minutes. Gemini, the check of a repository and the register stay closed until the check works.</p>
+  </div>
+</main>
+<script>
+(function () {
+  "use strict";
+  var CLICK = "Cloudflare asks for one click: tick the box above.";
+  var CHECKING = "Checking your browser. This usually takes a few seconds.";
+  var BLOCKED = "Cloudflare's check could not load. An extension of your browser, or your network, may block it.";
+  var STOPPED = "Cloudflare's check could not finish. An extension of your browser, or your network, may stop it.";
+  var NOT_SURE = "Cloudflare could not confirm that you are a person.";
+  var UNSUPPORTED = "This browser cannot run Cloudflare's check.";
+  var NO_ANSWER = "The check got no answer.";
+  var SLOW = "The check takes longer than usual.";
+  var NOT_KEPT = "The check passed, but your browser did not keep it. Allow cookies for this site, then try again.";
+  var TRIES = 3, LATE = 20000;
+  var data = document.body.dataset;
+  var words = document.getElementById("words"), ways = document.getElementById("ways");
+  var without = document.getElementById("without");
+  var opened = Date.now(), tries = 0, widget = null, late = 0;
+
+  // The check cannot run here: try again, or go in without it. The server takes the second only
+  // some seconds after it made this page, so the two ways show once it does.
+  function stuck(text) {
+    window.clearTimeout(late);
+    words.textContent = text;
+    window.setTimeout(function () { ways.hidden = false; },
+      Math.max(0, (Number(data.wait) + 0.5) * 1000 - (Date.now() - opened)));
+  }
+  // The same address again, now with the pass. The entry of the history remembers that it was
+  // given: a browser that keeps no cookie would otherwise come back here without end. The site's
+  // first screen, which shows its name, is not shown again after this page.
+  function goIn() {
+    try { window.sessionStorage.setItem("hm-seen", "1"); } catch (error) { /* it shows again */ }
+    window.history.replaceState({ entered: Date.now() }, "");
+    window.location.reload();
+  }
+  function send(fields) {
+    fields.from = document.referrer; // the site that the visitor came from, which a reload loses
+    return window.fetch("/person-check", { method: "POST", body: new URLSearchParams(fields),
+      credentials: "same-origin" });
+  }
+  function sent(token) {
+    window.clearTimeout(late);
+    tries += 1;
+    send({ token: token }).then(function (answer) {
+      if (answer.status === 204) { goIn(); return; }
+      if (answer.status !== 403) { stuck(NO_ANSWER); return; }
+      if (tries >= TRIES) { stuck(NOT_SURE); return; }
+      window.turnstile.reset(widget); // a token is spent once: the widget makes a new one
+    }).catch(function () { stuck(NO_ANSWER); });
+  }
+  window.jevaduPerson = function () {
+    try {
+      widget = window.turnstile.render(document.getElementById("check"), {
+        sitekey: data.sitekey,
+        action: "visitor",
+        theme: document.documentElement.getAttribute("data-bs-theme"),
+        callback: sent,
+        "before-interactive-callback": function () { window.clearTimeout(late); words.textContent = CLICK; },
+        "after-interactive-callback": function () { words.textContent = CHECKING; },
+        "error-callback": function () { stuck(STOPPED); return true; },
+        "unsupported-callback": function () { stuck(UNSUPPORTED); }
+      });
+    } catch (error) {
+      stuck(BLOCKED);
+    }
+  };
+  document.getElementById("again").addEventListener("click", function () {
+    window.history.replaceState(null, "");
+    window.location.reload();
+  });
+  without.addEventListener("click", function () {
+    without.disabled = true;
+    send({ page: data.page }).then(function (answer) {
+      if (answer.status === 204) goIn(); else window.location.reload();
+    }).catch(function () { without.disabled = false; stuck(NO_ANSWER); });
+  });
+
+  var before = window.history.state;
+  if (before && before.entered && Date.now() - before.entered < 60000) {
+    without.hidden = true; // it is kept by a cookie too
+    document.getElementById("without-words").hidden = true;
+    stuck(NOT_KEPT);
+    return;
+  }
+  late = window.setTimeout(function () { stuck(SLOW); }, LATE);
+  var script = document.createElement("script");
+  script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=jevaduPerson";
+  script.async = true;
+  script.onerror = function () { stuck(BLOCKED); };
+  document.head.appendChild(script);
+})();
+</script>
+</body>
+</html>

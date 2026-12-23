@@ -1,11 +1,12 @@
 """Cloudflare's Turnstile on the public copy (design 12.5, 30 October 2026).
 
 Before a visitor of the public copy asks Gemini, checks a submission, reads a project again or
-registers one, Cloudflare's Turnstile says whether they are a person (web/public.py). Its widget
-runs on the page and, for most visitors, asks nothing; it gives a token, which the page sends to
-the server at once. The server spends the token here, with Cloudflare's siteverify, and keeps the
-visitor's pass. A token is spent once and holds for 300 seconds, so one that fails is never sent
-again: the page asks the widget for a new one.
+registers one, Cloudflare's Turnstile says whether they are a person (web/public.py); with the
+entrance, it says so before the first page (web/entrance.py). Its widget runs on the page and, for
+most visitors, asks nothing; it gives a token, which the page sends to the server at once. The
+server spends the token here, with Cloudflare's siteverify, and keeps the visitor's pass. A token
+is spent once and holds for 300 seconds, so one that fails is never sent again: the page asks the
+widget for a new one.
 
 Read on 30 October 2026 from Cloudflare's pages (developers.cloudflare.com/turnstile): the
 address of siteverify, its form fields (secret, response) and its answer (success, action,

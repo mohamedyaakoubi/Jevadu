@@ -28,7 +28,8 @@ Cloudflare tunnel (web/tunnel.py). The limits are those of a public site with no
   its keys: before asking Gemini, checking, reading again or registering, a visitor must have
   been found to be a person in the last PASS_HOURS. A program that changes its address or its
   browser's name for a new allowance must solve the challenge again each time. The search by
-  meaning asks for no pass, so the tool's main use never waits for one.
+  meaning asks for no pass, so the tool's main use never waits for one. With PUBLIC_ENTRANCE, the
+  same check comes before the first page (web/entrance.py), and its pass stands for this one.
 """
 
 from __future__ import annotations
@@ -92,6 +93,7 @@ class Visitor:
     key: str  # of the address and the browser's name
     address: str  # of the address alone, for the share of an address
     owner: bool = False  # the copy's owner, signed in with GitHub in this browser (OWNERS_OWN)
+    person: bool = False  # found to be a person at the entrance (web/entrance.py)
     # The address itself (address_of), kept with the visitor's actions for 30 days so that a
     # program that abuses the copy can be blocked (web/visits.py); never printed, never compared.
     ip: str = field(default=UNKNOWN, repr=False, compare=False)
@@ -206,12 +208,14 @@ class Limits:
 
     def passed(self, who: Visitor | None) -> bool:
         """Whether the visitor may do what FOR_PEOPLE names: always when the copy asks for no
-        pass; else when Turnstile found them to be a person in the last PASS_HOURS. Not when
-        the database cannot say."""
+        pass; else when Turnstile found them to be a person in the last PASS_HOURS, as the pass
+        of the entrance says, or else the database. Not when the database cannot say."""
         if not self.needs_pass:
             return True
         if who is None:
             return False
+        if who.person:
+            return True
         try:
             with psycopg.connect(self._conninfo(), connect_timeout=5) as conn:
                 return self._passed(conn, who)
@@ -219,7 +223,7 @@ class Limits:
             return False
 
     def _passed(self, conn: psycopg.Connection, who: Visitor) -> bool:
-        if not self.needs_pass:
+        if not self.needs_pass or who.person:
             return True
         row = conn.execute(
             "SELECT 1 FROM visitor_passes WHERE client = %s "

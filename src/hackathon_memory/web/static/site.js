@@ -1331,10 +1331,39 @@
     } catch (error) { /* nothing is kept: the page is asked again all the same */ }
     window.location.reload();
   }
+  // On the public copy a visitor passes Cloudflare's check before the first page (web/entrance.py).
+  // The pass may end while a page stays open, after a day or when the visitor's address changes: the
+  // server then answers what the page asks with the header X-Jevadu-Entrance. The check runs again
+  // behind the page, and what was asked is asked again by itself; when the check cannot say yes,
+  // the whole page is asked again, where the entrance says what to do (23 December 2026).
+  function entranceClosed(value) { return value === "closed"; }
+  var afterEntrance = []; // what was asked while the check runs
+  function enterAgain(again) {
+    if (again) afterEntrance.push(again);
+    checkPerson(true, {
+      done: function () {
+        var asked = afterEntrance;
+        afterEntrance = [];
+        if (!asked.length) personNote(PERSON_DONE);
+        asked.forEach(function (one) { one(); });
+      },
+      failed: function () { window.location.reload(); }
+    });
+  }
   document.addEventListener("htmx:beforeSwap", function (event) {
     if (event.detail.xhr.getResponseHeader("x-vercel-mitigated") === "challenge") {
       event.detail.shouldSwap = false;
       checkpoint();
+      return;
+    }
+    if (entranceClosed(event.detail.xhr.getResponseHeader("x-jevadu-entrance"))) {
+      event.detail.shouldSwap = false;
+      event.detail.isError = false; // nothing went wrong: no line says so
+      var asked = event.detail.requestConfig, where = event.detail.target;
+      // a form that writes something is not sent twice by itself: the visitor presses again
+      enterAgain(asked && asked.verb === "get" ? function () {
+        window.htmx.ajax("GET", asked.path, { source: asked.elt, target: where });
+      } : null);
       return;
     }
     // htmx 2 names the target of the swap as `elt` here; the element that asked is in the
@@ -1411,6 +1440,11 @@
     line.textContent = words + " What is shown below has not changed.";
     target.insertBefore(line, target.firstChild);
   }
+  // An earlier page that the browser no longer keeps is asked by htmx itself, outside its swaps.
+  document.addEventListener("htmx:historyCacheMissLoadError", function (event) {
+    var xhr = event.detail.xhr;
+    if (xhr && entranceClosed(xhr.getResponseHeader("x-jevadu-entrance"))) window.location.reload();
+  });
   document.addEventListener("htmx:sendError", requestFailed);
   document.addEventListener("htmx:timeout", requestFailed);
   document.addEventListener("htmx:responseError", requestFailed);
@@ -1473,6 +1507,12 @@
           finish();
           asking.abort();
           checkpoint();
+          return;
+        }
+        if (entranceClosed(response.headers.get("x-jevadu-entrance"))) {
+          finish();
+          asking.abort();
+          enterAgain(function () { streamCheck(url, body); });
           return;
         }
         if ((response.headers.get("content-type") || "").indexOf("text/event-stream") !== 0) {
@@ -1590,7 +1630,10 @@
     "?render=explicit&onload=jevaduPerson";
 
   var PERSON_DONE = "Cloudflare has confirmed that you are a person. You can try again now.";
+  var PERSON_AGAIN = "Your pass for this site has ended, so Cloudflare asks again whether you are a " +
+    "person. Tick the box below once.";
   var personRunning = false;
+  var personThen = null; // what follows a check that the entrance asked for (enterAgain)
   // A page holds the box only if the visitor had no pass when it was made. A pass ends after a day,
   // or when the address changes, while a page stays open (7 November 2026: the page said to try
   // again, and nothing could change until a reload): so a refusal makes the box and runs the check.
@@ -1619,8 +1662,9 @@
     try { note.showPopover(); } catch (error) { note.remove(); return; }
     window.setTimeout(function () { note.remove(); }, 8000);
   }
-  function checkPerson(refused) {
+  function checkPerson(refused, then) {
     var box = refused ? personBox() : $("person-check");
+    if (then) personThen = then;
     if (!box || personRunning) return;
     personRunning = true;
     var widget = null;
@@ -1634,6 +1678,7 @@
     }
     function failed(words) {
       personRunning = false;
+      if (personThen) { personThen.failed(); return; }
       say(words, true);
     }
     function sent(token) {
@@ -1644,7 +1689,10 @@
           window.turnstile.remove(widget);
           box.remove();
           personRunning = false;
-          if (refused) personNote(PERSON_DONE);
+          var next = personThen;
+          personThen = null;
+          if (next) next.done();
+          else if (refused) personNote(PERSON_DONE);
         })
         .catch(function () {
           if (tries >= PERSON_TRIES) { failed(PERSON_FAILED); return; }
@@ -1664,7 +1712,7 @@
             closeViewer();
             var sheet = $("sheet");
             if (sheet && sheet.open) sheet.close();
-            say(PERSON_ASKS, false);
+            say(personThen ? PERSON_AGAIN : PERSON_ASKS, false);
           },
           "error-callback": function () { failed(PERSON_FAILED); },
           "unsupported-callback": function () { failed(PERSON_UNSUPPORTED); }
