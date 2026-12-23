@@ -18,9 +18,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import hashlib
-import hmac
-import json
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import parse_qs, quote, urlencode
@@ -28,6 +25,7 @@ from urllib.parse import parse_qs, quote, urlencode
 import httpx
 
 from hackathon_memory.hedera.registry import carries_line
+from hackathon_memory.web.sealed import seal, unseal
 
 API = "https://api.github.com"
 AUTHORIZE = "https://github.com/login/oauth/authorize"
@@ -80,44 +78,14 @@ def owner_and_name(repository: str) -> tuple[str, str]:
     return parts[-2], parts[-1]
 
 
-def _key(secret: str, purpose: str) -> bytes:
-    """A key of its own for each kind of cookie, made from the app's client secret."""
-    return hashlib.sha256(f"jevadu-{purpose}-cookie|{secret}".encode()).digest()
-
-
-def _seal(record: dict[str, Any], secret: str, purpose: str) -> str:
-    """A small record for a cookie: its JSON in base64, and their HMAC-SHA256 under the key of
-    `purpose`."""
-    body = base64.urlsafe_b64encode(json.dumps(record).encode("utf-8")).decode("ascii")
-    mark = hmac.new(_key(secret, purpose), body.encode("ascii"), hashlib.sha256).hexdigest()
-    return f"{body}.{mark}"
-
-
-def _unseal(cookie: str, secret: str, purpose: str) -> dict[str, Any] | None:
-    """The record of a cookie sealed for `purpose`, or None when it is missing or changed. A mark
-    that is not plain ASCII is refused, since hmac.compare_digest refuses to compare it."""
-    body, _, mark = (cookie or "").rpartition(".")
-    if not body or not secret or not mark.isascii():
-        return None
-    good = hmac.new(_key(secret, purpose), body.encode("ascii", "replace"),
-                    hashlib.sha256).hexdigest()  # fmt: skip
-    if not hmac.compare_digest(good, mark):
-        return None
-    try:
-        record = json.loads(base64.urlsafe_b64decode(body.encode("ascii")))
-    except (binascii.Error, ValueError):
-        return None
-    return record if isinstance(record, dict) else None
-
-
 def sealed(asked: Asked, secret: str) -> str:
     """The cookie of a request: its parts in base64, and their HMAC-SHA256 under the app's key."""
-    return _seal(asked.__dict__, secret, "github")
+    return seal(asked.__dict__, secret, "github")
 
 
 def opened(cookie: str, secret: str, now: float) -> Asked | None:
     """The request in a cookie, or None when the cookie is missing, changed or too old."""
-    record = _unseal(cookie, secret, "github")
+    record = unseal(cookie, secret, "github")
     try:
         asked = Asked(**record) if record is not None else None
     except TypeError:
@@ -128,12 +96,12 @@ def opened(cookie: str, secret: str, now: float) -> Asked | None:
 def owner_pass(login: str, secret: str, until: float) -> str:
     """The pass of the copy's owner for one browser: the GitHub account that signed in, until a
     time, sealed under a key of its own."""
-    return _seal({"login": login, "until": until}, secret, "owner")
+    return seal({"login": login, "until": until}, secret, "owner")
 
 
 def owner_of(cookie: str, secret: str, now: float) -> str | None:
     """The GitHub account of an owner's pass, or None when it is missing, changed or too old."""
-    record = _unseal(cookie, secret, "owner")
+    record = unseal(cookie, secret, "owner")
     if record is None:
         return None
     login, until = record.get("login"), record.get("until")
