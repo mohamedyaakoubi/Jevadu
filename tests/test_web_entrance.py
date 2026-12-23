@@ -55,6 +55,12 @@ def page_mark(text: str) -> str:
     return unescape(re.search(r'data-page="([^"]+)"', text)[1])
 
 
+def forged(sealed: str) -> str:
+    """The same text with another last character. A fixed one changed nothing when the text ended
+    with it, one time in 16, and then the test failed by chance (GitHub, 23 December 2026)."""
+    return sealed[:-1] + ("1" if sealed[-1] == "0" else "0")
+
+
 def cookie_of(answer: httpx.Response) -> str:
     return answer.headers["set-cookie"]
 
@@ -71,6 +77,11 @@ def with_kept(copy) -> dict[str, str]:  # noqa: ANN001
     kept = {"Cookie": f"{entrance.COOKIE}={copy.cookies[entrance.COOKIE]}"}
     copy.cookies.clear()
     return kept
+
+
+def test_a_forged_text_is_never_the_same_text() -> None:
+    for last in "0123456789abcdef":
+        assert forged(f"mark{last}") != f"mark{last}"
 
 
 # ---------------------------------------------------------------------------- with no pass
@@ -237,7 +248,7 @@ def test_a_pass_opens_nothing_in_another_browser_or_once_changed(site) -> None: 
     assert "Pebble Pay" in copy.get("/").text
     assert CHECKING in copy.get("/", headers={"User-Agent": "another browser"}).text
     body, _, mark = copy.cookies[entrance.COOKIE].rpartition(".")
-    for changed in (f"{body}A.{mark}", f"{body}.{mark[:-1]}0", f"{body}.", "x", "", f"{body}.é"):
+    for changed in (f"{body}A.{mark}", f"{body}.{forged(mark)}", f"{body}.", "x", "", f"{body}.é"):
         copy.cookies.clear()
         sent = {"Cookie": f"{entrance.COOKIE}={changed}".encode()}
         assert CHECKING in copy.get("/", headers=sent).text, changed
@@ -274,7 +285,7 @@ def test_a_check_that_cannot_run_locks_nobody_out(site, monkeypatch) -> None:  #
     later(monkeypatch, entrance.WAIT_SECONDS + 1)
     another = copy.post("/person-check", data={"page": mark}, headers={"User-Agent": "another"})
     assert another.status_code == 403 and "set-cookie" not in another.headers
-    for made_up in ("x", "", mark[:-1] + "0"):
+    for made_up in ("x", "", forged(mark)):
         assert copy.post("/person-check", data={"page": made_up}).status_code == 403
     answer = copy.post("/person-check", data={"page": mark})
     assert answer.status_code == 204 and "max-age=1800" in cookie_of(answer).lower()
