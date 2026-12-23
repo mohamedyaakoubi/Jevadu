@@ -514,6 +514,50 @@ def test_a_pass_that_ends_on_an_open_page_is_renewed_and_the_click_goes_on(site,
     page.context.close()
 
 
+# Cloudflare's script, played: it trusts the visitor at the entrance, and in the middle of the visit
+# it asks for a click, which the test gives with window.hmTick().
+ASKS_A_CLICK_LATER = """
+window.turnstile = {
+  render: function (box, options) {
+    var token = function () { options.callback("XXXX.DUMMY.TOKEN.XXXX"); };
+    if (document.getElementById("words")) setTimeout(token, 0);
+    else {
+      window.hmTick = token;
+      setTimeout(function () { options["before-interactive-callback"](); }, 100);
+    }
+    return "widget-1";
+  },
+  reset: function () {}, remove: function () {}
+};
+window.jevaduPerson();
+"""
+
+
+@pytest.mark.browser
+def test_a_click_asked_in_the_middle_of_a_visit_brings_the_project_back(site, chromium) -> None:  # noqa: ANN001, F811
+    """Seen live on 23 December 2026: half an hour later, Cloudflare asked for the click. The
+    window over the page closes so that the box can be reached; after the click, the project that
+    the visitor had asked for opens by itself."""
+    client, _, ids, _ = site
+    cloudflare = Cloudflare()
+    copy = entered_by(client, cloudflare)
+    page = served(chromium, copy, **WIDE)
+    played(page, ASKS_A_CLICK_LATER)
+    page.goto(SEARCH)
+    page.wait_for_selector("#results")
+    page.evaluate("window.hmBefore = true")
+    copy.cookies.clear()
+    page.locator(f"#result-{ids['Pebble Pay']} .result-link").click()
+    page.wait_for_selector("#person-check.shown:has-text('Your pass for this site has ended')")
+    page.wait_for_selector("#viewer", state="hidden")
+    page.evaluate("window.hmTick()")
+    page.wait_for_selector("#viewer[open] .project-title:has-text('Pebble Pay')")
+    assert page.evaluate("window.hmBefore") is True and len(cloudflare.asked) == 2
+    assert page.locator("#person-check").count() == 0
+    assert f"open={ids['Pebble Pay']}" in page.url
+    page.context.close()
+
+
 @pytest.mark.browser
 def test_a_pass_not_renewed_brings_the_entrance_back(site, chromium, monkeypatch) -> None:  # noqa: ANN001, F811
     client, _, ids, _ = site
