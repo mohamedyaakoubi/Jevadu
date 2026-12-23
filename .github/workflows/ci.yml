@@ -1,6 +1,8 @@
 # Tests on every push to a phase branch or to main, and on every pull request.
-# One job, so that the monthly minutes of a private repository last.
-# The first run (9 October 2026) took 54 seconds.
+# Two jobs side by side: the tests that need no browser, and those that drive a real Chromium (23
+# December 2026; until then they ran on the developer's computer only, to spare the minutes of a
+# private repository). The repository is public now, and GitHub's standard runners are free for one:
+# docs.github.com/en/billing/concepts/product-billing/github-actions, read on 23 December 2026.
 #
 # The actions are pinned by commit, with the tag in a comment: a tag can be moved, a commit cannot.
 # The tags were read with `git ls-remote` on 9 October 2026. They are the newest tags of the
@@ -22,8 +24,15 @@ concurrency:
 
 jobs:
   test:
+    name: tests ${{ matrix.part.name }}
     runs-on: ubuntu-24.04  # not ubuntu-latest: that label moves to Ubuntu 26 on 19 October 2026
-    timeout-minutes: 10
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false  # one part that fails does not hide what the other says
+      matrix:
+        part:
+          - {name: without a browser, marks: not browser}
+          - {name: in a browser, marks: browser}
 
     services:
       # The same database as docker-compose.yml. "trust" means the throwaway container on the
@@ -44,6 +53,7 @@ jobs:
 
     env:
       POSTGRES_PASSWORD: unused-with-trust-authentication
+      BROWSER_TESTS_REQUIRED: "1"  # no browser: the tests fail, and are not skipped
 
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -58,9 +68,14 @@ jobs:
         run: python -m pip install -c constraints.txt -e ".[dev]"
 
       - name: Lint
+        if: matrix.part.marks != 'browser'
         run: |
           ruff format --check .
           ruff check .
 
+      - name: Install Chromium
+        if: matrix.part.marks == 'browser'
+        run: python -m playwright install --with-deps --only-shell chromium
+
       - name: Tests
-        run: python -m pytest -W error::DeprecationWarning
+        run: python -m pytest -W error::DeprecationWarning -m "${{ matrix.part.marks }}"

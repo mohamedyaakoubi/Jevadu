@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from evals.test1.sheet import write_sheet
+from realbrowser import real_chromium
 from sheetfakes import made
 
 sync_api = pytest.importorskip("playwright.sync_api")
@@ -23,13 +24,8 @@ pytestmark = pytest.mark.browser
 
 @pytest.fixture(scope="module")
 def browser() -> Iterator[object]:
-    with sync_api.sync_playwright() as driver:
-        try:
-            chromium = driver.chromium.launch()
-        except sync_api.Error as error:
-            pytest.skip(f"no Chromium for Playwright here: {error.message.splitlines()[0]}")
+    with real_chromium() as chromium:
         yield chromium
-        chromium.close()
 
 
 @pytest.fixture

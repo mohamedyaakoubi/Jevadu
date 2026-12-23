@@ -26,6 +26,7 @@ from hackathon_memory.llm.card_form import INSTRUCTIONS_VERSION
 from hackathon_memory.parse.ethglobal_page import read_project_page
 from hackathon_memory.settings import Settings
 from openfake import FakeOpenModels, open_client
+from realbrowser import real_chromium
 from searchfakes import embed_all, google, three_projects
 
 pytestmark = [
@@ -3552,16 +3553,9 @@ def test_every_page_has_a_tab_icon_and_a_way_to_the_results(site) -> None:  # no
 
 @pytest.fixture(scope="module")
 def chromium():  # noqa: ANN201
-    """Only a browser runs htmx and the page's script. Skipped where Playwright or its
-    Chromium is not installed: python -m playwright install chromium."""
-    sync_api = pytest.importorskip("playwright.sync_api")
-    with sync_api.sync_playwright() as driver:
-        try:
-            browser = driver.chromium.launch()
-        except sync_api.Error as error:
-            pytest.skip(f"no Chromium for Playwright here: {error.message.splitlines()[0]}")
+    """Only a browser runs htmx and the page's script."""
+    with real_chromium() as browser:
         yield browser
-        browser.close()
 
 
 SEARCH = "http://site.test/?idea=help+a+street+vendor+get+paid+with+a+coin&mode=meaning"
