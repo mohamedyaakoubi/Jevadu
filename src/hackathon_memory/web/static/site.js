@@ -1634,6 +1634,7 @@
   var PERSON_DONE = "Cloudflare has confirmed that you are a person. You can try again now.";
   var PERSON_AGAIN = "Your pass for this site has ended, so Cloudflare asks again whether you are a " +
     "person. Tick the box below once.";
+  var PERSON_WAITED = "Nobody ticked the box in time. Press Refresh in it, then tick it.";
   var personRunning = false;
   var personThen = null; // what follows a check that the entrance asked for (enterAgain)
   // A page holds the box only if the visitor had no pass when it was made. A pass ends after a day,
@@ -1709,6 +1710,10 @@
           appearance: "interaction-only",
           theme: document.documentElement.getAttribute("data-bs-theme") === "dark" ? "dark" : "light",
           callback: sent,
+          // An unticked box waits for somebody, and does not start a new check by itself: a
+          // browser that nobody was using was let in that way (23 December 2026).
+          "refresh-timeout": "manual",
+          "timeout-callback": function () { say(PERSON_WAITED, false); },
           "before-interactive-callback": function () {
             // The windows are modal: the box behind an open one could not be clicked.
             closeViewer();

@@ -26,7 +26,6 @@ from test_web import (  # noqa: F401  (the fixtures of the website's tests)
     site,
 )
 from test_web_public import (
-    ASKS_A_CLICK,
     GIVES_TOKENS,
     HX,
     SALT,
@@ -392,18 +391,28 @@ def test_the_page_asked_for_opens_once_cloudflare_says_yes(site, chromium) -> No
 
 
 @pytest.mark.browser
-def test_a_click_that_cloudflare_asks_for_is_said(site, chromium) -> None:  # noqa: ANN001, F811
+def test_a_click_that_cloudflare_asks_for_is_said_and_waited_for(site, chromium) -> None:  # noqa: ANN001, F811
+    """Cloudflare's box starts a new check by itself when nobody ticks it, unless it is told not to:
+    a browser that nobody was using was let in that way (23 December 2026)."""
     client, _, _, _ = site
     page = served(chromium, entered_by(client, Cloudflare()), **WIDE)
-    played(
-        page,
-        ASKS_A_CLICK.replace(
-            'window.tsWindowWasOpen = document.getElementById("viewer").open;', ""
-        ),
-    )
+    asks = """window.turnstile = { render: function (box, options) { window.tsOptions = options;
+      setTimeout(options["before-interactive-callback"], 100); return "widget-1"; } };
+      window.jevaduPerson();"""
+    played(page, asks)
     page.goto("http://site.test/")
     page.wait_for_selector("#words:has-text('tick the box above')")
     assert page.locator("#ways").is_hidden()
+    assert page.evaluate("window.tsOptions['refresh-timeout']") == "manual"
+    # in Cloudflare's own order: the end of the wait, then the end of the question
+    page.evaluate("window.tsOptions['timeout-callback']()")
+    page.evaluate("window.tsOptions['after-interactive-callback']()")
+    assert "Nobody ticked the box in time" in page.locator("#words").inner_text()
+    # the visitor refreshes the box and ticks it
+    page.evaluate("window.tsOptions['before-interactive-callback']()")
+    assert "tick the box above" in page.locator("#words").inner_text()
+    page.evaluate("window.tsOptions['after-interactive-callback']()")
+    assert CHECKING in page.locator("#words").inner_text()
     page.context.close()
 
 
@@ -511,6 +520,55 @@ def test_a_pass_that_ends_on_an_open_page_is_renewed_and_the_click_goes_on(site,
     page.wait_for_selector("#viewer[open] .project-title:has-text('Pebble Pay')")
     assert page.evaluate("window.hmBefore") is True and len(cloudflare.asked) == 2
     assert page.locator(".hm-failed").count() == 0 and page.locator("#person-check").count() == 0
+    page.context.close()
+
+
+# Cloudflare's script, played: it trusts the visitor at the entrance, and in the middle of the visit
+# it asks for a click, which the test gives with window.hmTick().
+ASKS_A_CLICK_LATER = """
+window.turnstile = {
+  render: function (box, options) {
+    var token = function () { options.callback("XXXX.DUMMY.TOKEN.XXXX"); };
+    window.tsOptions = options;
+    if (document.getElementById("words")) setTimeout(token, 0);
+    else {
+      window.hmTick = token;
+      setTimeout(function () { options["before-interactive-callback"](); }, 100);
+    }
+    return "widget-1";
+  },
+  reset: function () {}, remove: function () {}
+};
+window.jevaduPerson();
+"""
+
+
+@pytest.mark.browser
+def test_a_click_asked_in_the_middle_of_a_visit_brings_the_project_back(site, chromium) -> None:  # noqa: ANN001, F811
+    """Seen live on 23 December 2026: half an hour later, Cloudflare asked for the click. The
+    window over the page closes so that the box can be reached; after the click, the project that
+    the visitor had asked for opens by itself."""
+    client, _, ids, _ = site
+    cloudflare = Cloudflare()
+    copy = entered_by(client, cloudflare)
+    page = served(chromium, copy, **WIDE)
+    played(page, ASKS_A_CLICK_LATER)
+    page.goto(SEARCH)
+    page.wait_for_selector("#results")
+    page.evaluate("window.hmBefore = true")
+    copy.cookies.clear()
+    page.locator(f"#result-{ids['Pebble Pay']} .result-link").click()
+    page.wait_for_selector("#person-check.shown:has-text('Your pass for this site has ended')")
+    page.wait_for_selector("#viewer", state="hidden")
+    # nobody ticks: the box waits for somebody, and says so
+    assert page.evaluate("window.tsOptions['refresh-timeout']") == "manual"
+    page.evaluate("window.tsOptions['timeout-callback']()")
+    page.wait_for_selector("#person-check.shown:has-text('Nobody ticked the box in time')")
+    page.evaluate("window.hmTick()")
+    page.wait_for_selector("#viewer[open] .project-title:has-text('Pebble Pay')")
+    assert page.evaluate("window.hmBefore") is True and len(cloudflare.asked) == 2
+    assert page.locator("#person-check").count() == 0
+    assert f"open={ids['Pebble Pay']}" in page.url
     page.context.close()
 
 
