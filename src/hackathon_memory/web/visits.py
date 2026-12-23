@@ -211,8 +211,11 @@ def place_of(headers: Mapping[str, str]) -> tuple[str | None, str | None, str | 
 
 def referrer_of(headers: Mapping[str, str], host: str) -> str | None:
     """The other site that the visitor came from: its name and the path of its page, never its
-    query; None for a page of the copy itself."""
-    given = urlsplit(headers.get("referer", "").strip())
+    query; None for a page of the copy itself, and for a text that is no address."""
+    try:
+        given = urlsplit(headers.get("referer", "").strip())
+    except ValueError:  # such as "https://[", which a visitor may send
+        return None
     if not given.netloc or given.netloc.lower() == host.lower():
         return None
     return (given.netloc + given.path)[:LONGEST]

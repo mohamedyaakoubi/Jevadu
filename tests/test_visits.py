@@ -96,6 +96,9 @@ def test_the_place_the_site_and_the_browser_stay_short() -> None:
     assert referrer_of(came, "jevadu.example") == "4hacks.io/fss/submit"  # never the query
     assert referrer_of({"referer": "https://jevadu.example/?idea=x"}, "jevadu.example") is None
     assert referrer_of({}, "jevadu.example") is None
+    for broken in ("https://[", "http://[::1/x", "https://exa\u2100mple.org/"):
+        # an address that is none: Python refuses to read it, and the visitor's page broke
+        assert referrer_of({"referer": broken}, "jevadu.example") is None, broken
     windows = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit Chrome/130.0 Safari/537.36"
     assert device_of(windows) == "Chrome on Windows"
     assert device_of("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0) Safari/604.1") == "Safari on iOS"
