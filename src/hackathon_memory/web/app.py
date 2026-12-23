@@ -89,7 +89,16 @@ from hackathon_memory.llm.card_form import INSTRUCTIONS_VERSION
 from hackathon_memory.llm.client import credentials_of, vercel_token
 from hackathon_memory.pipeline import refresh as refresh_step
 from hackathon_memory.pipeline.embed import FAILED_CALLS
-from hackathon_memory.search import closeness, engine, listing, mainnet_path, rerank, seen, stand_in
+from hackathon_memory.search import (
+    closeness,
+    engine,
+    kept_graphs,
+    listing,
+    mainnet_path,
+    rerank,
+    seen,
+    stand_in,
+)
 from hackathon_memory.search import compare as comparing
 from hackathon_memory.search import counts as counting
 from hackathon_memory.search import filters as filtering
@@ -407,8 +416,10 @@ NOT_YET_VISIBLE = (
 MIRROR_SECONDS = 10.0
 MIRROR_PAUSES = (2.0,)
 IDEA_CUT = f"Your idea was longer than {LONGEST_IDEA:,} characters, so it was shortened."
-# The groups of a graph are kept this long: the whole collection takes about 4 seconds, and its
-# embeddings change only when the pipeline runs. At most GRAPHS_KEPT lists are kept.
+# The groups of a graph, and the name and the line of each of its projects, are kept in memory this
+# long: they change only when the pipeline runs. At most GRAPHS_KEPT lists are kept. The groups of a
+# long list are kept in the database too, for every copy of the site (search/kept_graphs.py): the
+# whole collection takes about 4 seconds.
 GRAPH_SECONDS = 600
 GRAPHS_KEPT = 16
 GRAPH_TOO_MANY = (
@@ -831,7 +842,7 @@ def create_app(
     shares_answers = serverless and limits is not None
     app.state.breaker = breaker
     cache: dict[str, Any] = {"facts": None, "at": 0.0}
-    graphs: dict[tuple, tuple[float, Any]] = {}  # the groups of a list, with when they were made
+    graphs: dict[tuple, tuple[float, Any]] = {}  # what a graph is drawn from, with when it was read
 
     def database() -> str:
         return make_conninfo(settings.database_conninfo(), connect_timeout=CONNECT_SECONDS)
@@ -1023,12 +1034,8 @@ def create_app(
         order = [pid for pid in ids if pid in kept]
         if len(order) < 2:
             return None, GRAPH_TOO_FEW, {}
-        made = grouped(conninfo, order, model)
+        made, named, lines = drawn_from(conninfo, order, model)
         rows = {row.project_id: row for row in facts_of(conninfo, order)}
-        (members,) = data.members(conninfo, [order])
-        named = {member.project_id: member for member in members}
-        lines = data.summaries(conninfo, order, models=settings.card_models(),
-                               version=INSTRUCTIONS_VERSION)  # fmt: skip
         distance = None
         if idea:
             store = EmbeddingStore(conninfo)
@@ -1049,24 +1056,49 @@ def create_app(
             proven={pid for pid, row in rows.items() if row.proof == PROOF_FOUND},
         )  # fmt: skip
         about = {pid: {"name": named[pid].name, "event": named[pid].event,
-                       "line": lines[pid].text if pid in lines else "",
+                       "line": lines.get(pid, ""),
                        "proof": rows[pid].proof if pid in rows else None,
                        "prize": rows[pid].prize if pid in rows else None}
                  for pid in order if pid in named}  # fmt: skip
         return built, None, about
 
-    def grouped(conninfo: str, order: list[int], model: str) -> closeness.Grouping:
-        """The groups of the projects of `order` (design 8.6), kept for GRAPH_SECONDS under the
-        list and the model."""
+    def drawn_from(
+        conninfo: str, order: list[int], model: str
+    ) -> tuple[closeness.Grouping, dict[int, data.Member], dict[int, str]]:
+        """What only the pipeline changes in the graph of the projects of `order`: their groups
+        (design 8.6), their names and their lines. Kept for GRAPH_SECONDS under the list and the
+        model."""
         key = (model, tuple(order))
         kept = graphs.get(key)
         if kept is not None and time.monotonic() - kept[0] < GRAPH_SECONDS:
             return kept[1]
-        pairs = closeness.similarities(conninfo, order, model=model)
-        made = closeness.grouping(order, pairs, graph.group_count(len(order)))
+        (members,) = data.members(conninfo, [order])
+        lines = data.summaries(conninfo, order, models=settings.card_models(),
+                               version=INSTRUCTIONS_VERSION)  # fmt: skip
+        made = (grouped(conninfo, order, model),
+                {member.project_id: member for member in members},
+                {pid: one.text for pid, one in lines.items()})  # fmt: skip
         while len(graphs) >= GRAPHS_KEPT:
             graphs.pop(next(iter(graphs)))  # the oldest first
         graphs[key] = (time.monotonic(), made)
+        return made
+
+    def grouped(conninfo: str, order: list[int], model: str) -> closeness.Grouping:
+        """The groups of the projects of `order`. Those of a long list are kept in the database,
+        where the first copy of the site that needed them put them (search/kept_graphs.py); a
+        database that cannot keep them stops no graph."""
+        long = len(order) > kept_graphs.LONG
+        key = kept_graphs.fingerprint(conninfo, order, model=model) if long else ""
+        kept = kept_graphs.read(conninfo, key, order) if long else None
+        if kept is not None:
+            return kept
+        pairs = closeness.similarities(conninfo, order, model=model)
+        made = closeness.grouping(order, pairs, graph.group_count(len(order)))
+        if long:
+            try:
+                kept_graphs.keep(conninfo, key, order, made)
+            except psycopg.Error as error:
+                LOG.warning("the groups of a graph were not kept: %s", type(error).__name__)
         return made
 
     def results_of(conninfo: str, ids: list[int], idea: str, words: bool) -> list[tuple]:

@@ -14,6 +14,7 @@ project alone.
 
 from __future__ import annotations
 
+import struct
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -28,17 +29,29 @@ Pairs = Mapping[tuple[int, int], float]
 def similarities(
     conninfo: str, ids: Sequence[int], *, model: str, kind: str = PAGE
 ) -> dict[tuple[int, int], float]:
-    """The cosine similarity of each pair of the projects of `ids` that have an embedding."""
+    """The cosine similarity of each pair of the projects of `ids` that have an embedding.
+
+    The database sends one row for each project: its similarity to each project after it, in
+    eight bytes. A row for each pair made it send 18.5 MB for the 434,778 pairs of 933 projects;
+    the packed rows are 3.5 MB, with the same numbers to the last bit (23 December 2026)."""
     with psycopg.connect(conninfo) as conn:
         rows = conn.execute(
-            "SELECT a.project_id, b.project_id, 1 - (a.embedding <=> b.embedding) "
-            "FROM project_embeddings a JOIN project_embeddings b "
-            "ON b.project_id > a.project_id AND b.model = a.model AND b.text_kind = a.text_kind "
-            "WHERE a.model = %s AND a.text_kind = %s "
-            "AND a.project_id = ANY(%s) AND b.project_id = ANY(%s)",
-            (model, kind, list(ids), list(ids)),
+            "WITH chosen AS (SELECT project_id, embedding FROM project_embeddings "
+            "WHERE model = %s AND text_kind = %s AND project_id = ANY(%s)) "
+            "SELECT a.project_id, (SELECT string_agg("
+            "float8send(1 - (a.embedding <=> b.embedding)), ''::bytea ORDER BY b.project_id) "
+            "FROM chosen b WHERE b.project_id > a.project_id) "
+            "FROM chosen a ORDER BY a.project_id",
+            (model, kind, list(ids)),
+            binary=True,
         ).fetchall()
-    return {(a, b): float(similarity) for a, b, similarity in rows}
+    chosen = [pid for pid, _ in rows]
+    found: dict[tuple[int, int], float] = {}
+    for place, (one, packed) in enumerate(rows, start=1):
+        after = chosen[place:]
+        close = struct.unpack(f"!{len(after)}d", packed or b"")
+        found.update({(one, other): value for other, value in zip(after, close, strict=True)})
+    return found
 
 
 def with_embedding(conninfo: str, ids: Sequence[int], *, model: str, kind: str = PAGE) -> set[int]:

@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 import random
 
+import psycopg
 import pytest
 
 from hackathon_memory.db.embeddings import EmbeddingStore
@@ -97,3 +98,26 @@ def test_the_similarities_come_from_the_embeddings_in_the_database(empty_databas
     pair = tuple(sorted((ids["Pebble Pay"], ids["Cedar Post"])))
     assert list(found) == [pair] and found[pair] == pytest.approx(math.sqrt(0.5))
     assert closeness.similarities(database, wanted, model="another-model") == {}
+
+
+@pytest.mark.integration
+def test_the_packed_similarities_are_those_of_each_pair_to_the_last_bit(
+    empty_database: str,
+) -> None:
+    """One row for each project, its similarities packed in eight bytes each (23 December 2026)."""
+    database = three_projects(empty_database)
+    ids = list(ids_of(database).values())
+    chance = random.Random(11)  # noqa: S311 - invented vectors, not a secret
+    for pid in ids:
+        vector = [chance.gauss(0, 1) for _ in range(3072)]
+        EmbeddingStore(database).save(pid, "a-model", "f" * 64, Embedding(vector, 4, False))
+    with psycopg.connect(database) as conn:
+        pairs = conn.execute(
+            "SELECT a.project_id, b.project_id, 1 - (a.embedding <=> b.embedding) "
+            "FROM project_embeddings a JOIN project_embeddings b ON b.project_id > a.project_id"
+        ).fetchall()
+    assert len(pairs) == 3
+    expected = {(a, b): similarity for a, b, similarity in pairs}
+    assert closeness.similarities(database, ids[::-1], model="a-model") == expected
+    assert closeness.similarities(database, ids[:1], model="a-model") == {}
+    assert closeness.similarities(database, [], model="a-model") == {}
