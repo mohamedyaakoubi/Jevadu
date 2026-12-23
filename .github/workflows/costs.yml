@@ -3,9 +3,9 @@
 # cap is spent, and GitHub mails a failed scheduled run to whoever last changed this schedule.
 # It reads the copy's database with a role that may only read three tables (finops/watch.py).
 #
-# A run takes well under a minute and is billed as one minute of a Linux runner: about 124
-# minutes in a month of 31 days, from the 2,000 that GitHub Free includes for private
-# repositories (with the minutes of the other private repositories of the account).
+# A run takes well under a minute, and costs nothing: GitHub's standard runners are free for a
+# public repository (docs.github.com/en/billing/concepts/product-billing/github-actions, read on
+# 23 December 2026).
 # GitHub runs a schedule only from the default branch, and may run it late when it is busy.
 # The caps are the defaults of settings.py: if the copy's caps change on Vercel, give
 # LLM_BUDGET_PUBLIC_USD and LLM_BUDGET_PUBLIC_PER_DAY_USD below too.
