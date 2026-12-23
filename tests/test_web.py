@@ -3238,6 +3238,7 @@ def test_right_clicks_keep_dots_lit_and_each_empty_click_lets_the_latest_go(site
     page.context.close()
 
 
+@pytest.mark.browser
 def test_a_dot_of_the_graph_shows_its_project_and_opens_its_card(site, chromium) -> None:  # noqa: ANN001
     client, _, ids, database = site
     with psycopg.connect(database) as conn:
