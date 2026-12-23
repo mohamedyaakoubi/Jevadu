@@ -2,6 +2,14 @@
 
 from __future__ import annotations
 
+import random
+
+import psycopg
+import pytest
+
+from hackathon_memory.db.migrate import migrate
+from hackathon_memory.db.public_services import public_keys
+from hackathon_memory.search import seen
 from hackathon_memory.search.seen import Member, groups, links
 
 A, B = ("ethglobal.com", "a"), ("ethglobal.com", "b")
@@ -86,3 +94,69 @@ def test_a_project_that_shares_more_than_an_account_says_the_stronger_link() -> 
     found = [(1, account), (2, account), (1, topic), (2, topic)]
     assert groups(members, found, accounts={account}) == [[1, 2]]  # the topic joins them
     assert links(members, found, found, 1, accounts={account}) == [(2, topic)]
+
+
+def invented_links(database: str, seed: int) -> list[int]:
+    """60 invented projects at 6 events: some share a repository, and they name 40 IDs in all, on
+    two networks, that the ledger found as a topic or an account, or did not find."""
+    chance = random.Random(seed)  # noqa: S311 - invented links, not a secret
+    migrate(database)
+    with psycopg.connect(database) as conn:
+        conn.execute("INSERT INTO events (site, slug, name) SELECT 'ethglobal.com', "
+                     "'e' || n, 'E' || n FROM generate_series(1, 6) n")  # fmt: skip
+        conn.execute("INSERT INTO repositories (url) SELECT 'https://github.com/sample-org/r' || n "
+                     "FROM generate_series(1, 45) n")  # fmt: skip
+        events = [one for (one,) in conn.execute("SELECT id FROM events ORDER BY id")]
+        codes = [one for (one,) in conn.execute("SELECT id FROM repositories ORDER BY id")]
+        ids = [conn.execute(
+            "INSERT INTO projects (site, page_url, site_key, entry_kind, event_id, name, "
+            "short_line, prize_state, has_video, page_sha256, parser, repository_id) VALUES "
+            "('ethglobal.com', %s, %s, 'full_card', %s, %s, '', 'no_prize', false, "
+            "repeat('a', 64), 'test', %s) RETURNING id",
+            (f"https://ethglobal.com/showcase/p{n}", f"p{n}", chance.choice(events), f"P{n}",
+             chance.choice([None, *codes])),
+        ).fetchone()[0] for n in range(60)]  # fmt: skip
+        for n in range(40):
+            for network in ("testnet", "mainnet"):
+                kind = chance.choice(["topic", "account", None])
+                conn.execute(
+                    "INSERT INTO ledger_facts (entity_id, network, asked_at, found, kind, "
+                    "ledger_id) VALUES (%s, %s, now(), %s, %s, %s)",
+                    (f"0.0.{5000 + n}", network, kind is not None, kind,
+                     f"0.0.{5000 + n - n % 2}" if kind else None),  # two names of one thing
+                )  # fmt: skip
+        for pid in ids:
+            for n in chance.sample(range(40), chance.choice([0, 1, 1, 2, 3])):
+                (named,) = conn.execute(
+                    "INSERT INTO hedera_ids (project_id, entity_id, network, said_kind, found_in, "
+                    "words_around, in_hashscan_link) VALUES (%s, %s, NULL, 'topic', 'readme', '', "
+                    "false) RETURNING id", (pid, f"0.0.{5000 + n}")).fetchone()  # fmt: skip
+                for network in chance.sample(["testnet", "mainnet"], chance.choice([0, 1, 2])):
+                    conn.execute("INSERT INTO id_checks (hedera_id, network, status) "
+                                 "VALUES (%s, %s, %s)", (named, network, chance.choice(
+                                     ["proof_found", "found_but_empty", "not_found"])))  # fmt: skip
+    return ids
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_only_what_can_link_two_projects_is_read_and_every_link_is_found(
+    empty_database: str, seed: int
+) -> None:
+    """The database sends only the IDs that the ledger found for two projects or more, and who
+    names them (23 December 2026): the groups and the links are those of the whole collection."""
+    every = invented_links(empty_database, seed)
+    with psycopg.connect(empty_database) as conn:
+        members = [Member(pid, (site, slug), code) for pid, site, slug, code in conn.execute(
+            "SELECT p.id, e.site, e.slug, p.repository_id FROM projects p "
+            "JOIN events e ON e.id = p.event_id")]  # fmt: skip
+        ids = conn.execute(seen._FOUND, (list(seen.CONFIRMED),)).fetchall()
+        named = [(pid, key) for pid, key, *_ in conn.execute(seen._NAMED).fetchall()]
+        accounts = {key for (key,) in conn.execute(seen._ACCOUNTS).fetchall()}
+        public = public_keys(conn)
+        read = seen._collection(conn)
+    together = groups(members, ids, named, public, accounts)
+    assert together and seen.came_back(empty_database) == together
+    linked = {pid: links(members, ids, named, pid, public, accounts) for pid in every}
+    assert any(linked.values()) and seen.links_within(empty_database, every) == linked
+    assert len(read[1]) < len(ids) and len(read[2]) < len(named)  # less is read

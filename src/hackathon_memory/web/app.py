@@ -168,6 +168,10 @@ CONNECT_SECONDS = 5
 # 30,000 characters, and the server takes addresses of up to 64 KB (__main__.py).
 LONGEST_IDEA = 4000
 FACTS_SECONDS = 60  # the facts of the filters are read again after a minute
+# On the hosted copy, after ten: its collection changes only when a new one is copied to it, or a
+# project is read again (which empties them at once on the copy that read it), and its database
+# may send only so much in a month (23 December 2026).
+HOSTED_FACTS_SECONDS = 600
 # The comparison is given up after this time. At the level LOW it took 7.5 s in the middle,
 # but the service is sometimes much slower (35 to 200 s, measured on 16 October 2026).
 COMPARE_SECONDS = 30
@@ -842,6 +846,7 @@ def create_app(
     shares_answers = serverless and limits is not None
     app.state.breaker = breaker
     cache: dict[str, Any] = {"facts": None, "at": 0.0}
+    facts_seconds = HOSTED_FACTS_SECONDS if serverless else FACTS_SECONDS
     graphs: dict[tuple, tuple[float, Any]] = {}  # what a graph is drawn from, with when it was read
 
     def database() -> str:
@@ -901,13 +906,14 @@ def create_app(
                             minutes=int(stand_in.SECONDS // 60))  # fmt: skip
 
     def project_facts(conninfo: str) -> list[filtering.Facts]:
-        """The facts of every project for the filters, read at most once a minute."""
-        if cache["facts"] is None or time.monotonic() - cache["at"] > FACTS_SECONDS:
-            cache["facts"] = filtering.facts(
+        """The facts of every project for the filters, read at most once in `facts_seconds`."""
+        rows = cache["facts"]  # another request may empty the cache at any moment
+        if rows is None or time.monotonic() - cache["at"] > facts_seconds:
+            rows = cache["facts"] = filtering.facts(
                 conninfo, models=settings.card_models(), version=INSTRUCTIONS_VERSION
             )
             cache["at"] = time.monotonic()
-        return cache["facts"]
+        return rows
 
     def card_of(conninfo: str, project_id: int) -> data.ProjectCard | None:
         return data.project_card(conninfo, project_id, models=settings.card_models(),
@@ -2172,7 +2178,9 @@ def create_app(
                 return read_again_shown(request, project_id, too_soon)
         except (SettingsError, psycopg.OperationalError):
             return render(request, "_problem.html", 503, problem=DATABASE_DOWN)
-        return read_again_shown(request, project_id, reader.ask(project_id))
+        state = reader.ask(project_id)
+        cache["facts"] = None  # the filters count what was just read
+        return read_again_shown(request, project_id, state)
 
     @app.get("/project/{project_id}/read-again", response_class=HTMLResponse)
     def read_again_state(request: Request, project_id: int) -> HTMLResponse:

@@ -132,15 +132,38 @@ def groups(
 
 
 def _collection(conn: psycopg.Connection) -> tuple[list[Member], list, list, set[str]]:
-    """Every project with its event and its repository, the (project, network:ID) pairs that the
-    ledger found, every pair that a page or a README names (each counts for a shared service),
-    and the IDs that the ledger found as accounts."""
+    """What can link two projects of the collection: the (project, network:ID) pairs of the IDs
+    that the ledger found for two projects or more, every pair with one of these IDs that a page
+    or a README names (each counts for a shared service), which of them the ledger found as
+    accounts, and the projects of these pairs or of a repository that two projects share, with
+    their event and their repository.
+
+    An ID that the ledger found for one project only links nothing, and neither does a project
+    with nothing in common, so the database keeps them: it sent 394 KB for each card opened when
+    it sent all of them (23 December 2026)."""
+    ids = conn.execute(
+        "SELECT project_id, key FROM (SELECT project_id, key, count(*) OVER "  # noqa: S608
+        f"(PARTITION BY key) AS projects FROM ({_FOUND}) AS found (project_id, key)) "
+        "AS counted WHERE projects > 1",
+        (list(CONFIRMED),),
+    ).fetchall()
+    keys = sorted({key for _, key in ids})
+    named = conn.execute(
+        f"SELECT project_id, key FROM ({_NAMED}) "  # noqa: S608  (fixed text)
+        "AS named (project_id, key, repository_id, event_id, entity_id) WHERE key = ANY(%s)",
+        (keys,),
+    ).fetchall()
+    accounts = {key for (key,) in conn.execute(
+        f"SELECT key FROM ({_ACCOUNTS}) AS accounts (key) WHERE key = ANY(%s)",  # noqa: S608
+        (keys,)).fetchall()}  # fmt: skip
     members = [Member(pid, (site, slug), repository) for pid, site, slug, repository in
-               conn.execute("SELECT p.id, e.site, e.slug, p.repository_id FROM projects p "
-                            "JOIN events e ON e.id = p.event_id").fetchall()]  # fmt: skip
-    ids = conn.execute(_FOUND, (list(CONFIRMED),)).fetchall()
-    named = [(pid, key) for pid, key, _, _, _ in conn.execute(_NAMED).fetchall()]
-    accounts = {key for (key,) in conn.execute(_ACCOUNTS).fetchall()}
+               conn.execute(
+                   "SELECT p.id, e.site, e.slug, p.repository_id FROM projects p "
+                   "JOIN events e ON e.id = p.event_id WHERE p.id = ANY(%s) OR p.repository_id IN "
+                   "(SELECT repository_id FROM projects GROUP BY repository_id "
+                   "HAVING count(*) > 1)",
+                   (sorted({pid for pid, _ in (*ids, *named)}),),
+               ).fetchall()]  # fmt: skip
     return members, ids, named, accounts
 
 

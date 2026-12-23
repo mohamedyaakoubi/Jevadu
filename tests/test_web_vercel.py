@@ -14,7 +14,7 @@ from pydantic import SecretStr
 from test_web import HX, REPO, checkable, site  # noqa: F401  (the fixture of the website's tests)
 
 from hackathon_memory.llm.client import vercel_token
-from hackathon_memory.search import engine
+from hackathon_memory.search import engine, filters
 from hackathon_memory.web import public, vercel, vercel_app
 
 
@@ -52,6 +52,20 @@ def test_the_data_folder_links_the_saved_files_and_takes_new_ones(tmp_path: Path
 
 def test_the_module_makes_no_site_outside_vercel() -> None:
     assert os.environ.get("VERCEL") is None and vercel_app.app is None
+
+
+def test_a_project_read_again_is_counted_at_once_by_the_filters(site, monkeypatch) -> None:  # noqa: ANN001, F811
+    """The hosted copy reads the facts of the filters every ten minutes (23 December 2026), and
+    again as soon as it read a project again."""
+    client, _, ids, _ = site
+    read = []
+    facts = filters.facts
+    monkeypatch.setattr(filters, "facts", lambda *a, **k: read.append(1) or facts(*a, **k))
+    hosted = client.make(app_options={"serverless": True})
+    assert hosted.get("/").status_code == hosted.get("/?page=1").status_code == 200
+    assert len(read) == 1
+    assert hosted.post(f"/project/{ids['Pebble Pay']}/read-again", headers=HX).status_code == 200
+    assert hosted.get("/").status_code == 200 and len(read) == 2
 
 
 def test_a_check_runs_within_its_request_on_serverless(site) -> None:  # noqa: ANN001, F811
