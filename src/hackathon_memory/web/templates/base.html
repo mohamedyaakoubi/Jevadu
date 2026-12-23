@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title>{% block title %}Jevadu{% endblock %}</title>
-<meta name="description" content="Search past Hedera hackathon projects by idea, check a submission, and see what the public Hedera ledger says about each project.">
+<meta name="description" content="{{ DESCRIPTION }}">
 <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
 <meta name="htmx-config" content='{"historyCacheSize": 20, "refreshOnHistoryMiss": false, "defaultFocusScroll": false, "timeout": 90000}'>
 <link rel="preload" href="/static/vendor/ibm-plex-sans-400.woff2" as="font" type="font/woff2" crossorigin>
@@ -60,7 +60,7 @@
   <div class="splash-inner">
     {{ parts.brand_mark("splash-mark") }}
     <p class="splash-name">Jevadu</p>
-    <p class="splash-line">Past Hedera hackathon projects, checked against the public ledger</p>
+    <p class="splash-line">{{ TAGLINE }}</p>
   </div>
 </div>
 {% if rehearsal_topic %}<p class="hm-rehearsal" role="note"><b>Rehearsal mode</b></p>{% endif %}
@@ -122,7 +122,7 @@
         </div>
         <p class="hm-footer-base">Nothing here scores or ranks a project by quality. The order of a list only reflects similarity to an idea.</p>
         <p class="hm-footer-small">Jevadu is not affiliated with, sponsored, or endorsed by Hedera Hashgraph, LLC.</p>
-        {% if PUBLIC_COPY %}<p class="hm-footer-small">This copy notes which pages and actions its visitors use, with the city that their address points to and the site they came from, under a code and with no cookie, to learn what interests them. It keeps each visitor's address for 30 days, to block programs that abuse the site. The record is deleted after the event.</p>{% endif %}
+        {% if PUBLIC_COPY %}<p class="hm-footer-small">This copy notes which pages and actions its visitors use, with the city that their address points to and the site they came from, under a code and with no cookie, to learn what interests them. It keeps each visitor's address for 30 days, to block programs that abuse the site. The record is deleted after the event.{% if ENTRANCE %} One cookie remembers that you passed Cloudflare's check at the entrance.{% endif %}</p>{% endif %}
       </div>
     </footer>
   </div>

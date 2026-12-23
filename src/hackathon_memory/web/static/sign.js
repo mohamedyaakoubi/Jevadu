@@ -176,6 +176,11 @@ function evmProvider() {
 // An EVM wallet knows only the address: the mirror node gives its Hedera account, or none yet.
 async function evmWallet(ethereum, address) {
   const answer = await fetch(`/register/account?address=${encodeURIComponent(address)}`);
+  if (answer.headers.get("x-jevadu-entrance") === "closed") { // the pass of the entrance ended
+    document.dispatchEvent(new CustomEvent("jevadu:entrance"));
+    throw new Error("Your pass for this site has ended, so Cloudflare checks again that you are "
+      + "a person. Then connect your wallet again.");
+  }
   const found = await answer.json().catch(() => ({}));
   if (!answer.ok && answer.status !== 404) {
     throw new Error(found.problem || "The Hedera account of this address could not be read. "

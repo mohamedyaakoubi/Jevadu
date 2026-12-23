@@ -3591,8 +3591,10 @@ def served(chromium, client, before_compare=lambda: None, tour_offer=False, **co
             got = client.post(address, content=route.request.post_data_buffer, headers=headers)
         else:
             got = client.get(address, headers=headers)
-        # the headers that htmx reads, such as HX-Retarget, go with the answer as from a server
-        back = {k: v for k, v in got.headers.items() if k.lower().startswith("hx-")}
+        # the headers that htmx reads, such as HX-Retarget, and that the page's script reads, go
+        # with the answer as from a server
+        read = ("hx-", "x-jevadu-")
+        back = {k: v for k, v in got.headers.items() if k.lower().startswith(read)}
         kind = got.headers.get("content-type")  # an answer of 204 has none
         if kind:
             back["content-type"] = kind

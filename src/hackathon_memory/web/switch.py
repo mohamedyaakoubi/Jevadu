@@ -29,7 +29,8 @@ WORDS = {public.AI: "the AI (search by meaning, order, comparisons)",
          public.REGISTER: "registering on Hedera"}  # fmt: skip
 KINDS = {public.AI: "asks of Gemini", public.EMBED: "searches by meaning",
          public.CHECK: "checks", public.REFRESH: "readings again",
-         public.REGISTER: "registrations"}  # fmt: skip
+         public.REGISTER: "registrations",
+         public.UNCHECKED: "openings without the check of the entrance"}  # fmt: skip
 
 
 def main(argv: Sequence[str]) -> int:

@@ -30,7 +30,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlencode
+from urllib.parse import parse_qs, quote, unquote, urlencode
 
 import anyio
 import httpx
@@ -51,6 +51,7 @@ from markupsafe import escape
 from psycopg.conninfo import make_conninfo
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.routing import Match
 
 from hackathon_memory import __version__
 from hackathon_memory.check import submission
@@ -110,6 +111,7 @@ from hackathon_memory.web import (
     checks,
     code_reading,
     data,
+    entrance,
     evidence,
     github_app,
     graph,
@@ -338,6 +340,14 @@ PUBLIC_USED = (
     "used {them}{so}. The full version, shown in the video, has no such limit."
 )
 # The public copy with Cloudflare's Turnstile (web/turnstile.py, 30 October 2026).
+DESCRIPTION = (
+    "Search past Hedera hackathon projects by idea, check a submission, and see what the public "
+    "Hedera ledger says about each project."
+)
+TAGLINE = "Past Hedera hackathon projects, checked against the public ledger"
+# What a request of an open page gets when the visitor's pass of the entrance has ended: its
+# script reads the header beside it, and shows these words nowhere (web/entrance.py).
+ENTRANCE_ENDED = "Cloudflare's check of this visit has ended. Reload the page to pass it again."
 PERSON_FIRST = (
     "Before it uses Gemini, GitHub or Hedera for you, this public copy of Jevadu asks Cloudflare "
     "whether you are a person. This usually takes a second, with nothing to click; if a box "
@@ -626,6 +636,9 @@ def create_app(
               if public else None)  # fmt: skip
     gate = limits.admit if limits is not None else None  # the meter asks it before each call
     salt = settings.public_salt.get_secret_value()
+    # Cloudflare's check before the first page (web/entrance.py); without a salt no pass could be
+    # sealed, and nobody would ever come in
+    entrance_kept = bool(settings.public_entrance and public and asks_person and salt)
 
     async def noted_at_the_end(
         body: AsyncIterator[Any], request: Request, who: public_copy.Visitor, failed: list[str]
@@ -657,19 +670,55 @@ def create_app(
         if failed:
             detail = {**detail, "failed": list(failed[: visits.FAILURES_KEPT])}
         where = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+        came_from = visits.referrer_of(request.headers, request.url.hostname or "")
+        if came_from is None and entrance.FROM in request.cookies:  # the first page after the check
+            came_from = unquote(request.cookies[entrance.FROM])[: visits.LONGEST] or None
         try:
             visits.record(database(), who.key[:12], action, detail, where,
                           visits.place_of(request.headers),
-                          visits.referrer_of(request.headers, request.url.hostname or ""),
+                          came_from,
                           visits.device_of(request.headers.get("user-agent", "")),
                           who.ip)  # fmt: skip
         except (psycopg.Error, SettingsError):
             return
 
+    def with_headers(response: Response) -> Response:
+        """The headers of every answer: no page is indexed, and what a public site says."""
+        extra = public_copy.PUBLIC_HEADERS if limits is not None else {}
+        for name, value in {**public_copy.HEADERS, **extra}.items():
+            response.headers[name] = value
+        return response
+
+    def at_the_entrance(request: Request) -> Response:
+        """What a visitor with no pass gets, made without the database (web/entrance.py): the page
+        of the check; or, for what the script of an open page asks, a refusal that this script
+        reads, so that it runs the check again behind the page (site.js, enterAgain)."""
+        headers = {entrance.HEADER: entrance.CLOSED, "Cache-Control": "no-store"}
+        if entrance.asked_by_a_page(request.method, request.headers):
+            return HTMLResponse(f"<p>{ENTRANCE_ENDED}</p>", 403, headers)
+        known = any(route.matches(request.scope)[0] != Match.NONE for route in app.routes)
+        values = {
+            "sitekey": settings.turnstile_site_key,
+            "page": entrance.opened_at(browser_of(request), salt, time.time()),
+            "wait_seconds": entrance.WAIT_SECONDS,
+            "unchecked_minutes": entrance.SECONDS[entrance.UNCHECKED] // 60,
+            "unchecked_times": public_copy.ALLOWANCE[public_copy.UNCHECKED],
+        }
+        # the links of the site answer as pages, so that a preview of one shows its description
+        status = 200 if known else 404
+        return templates.TemplateResponse(
+            request, "entrance.html", values, status_code=status, headers=headers
+        )
+
+    def browser_of(request: Request) -> str:
+        """The name that the visitor's browser gives itself."""
+        return request.headers.get("user-agent", "")
+
     @app.middleware("http")
     async def unlisted(request: Request, call_next: Callable) -> Any:
-        """No page is indexed (design 12.5); on the public copy, each request knows its visitor;
-        on Vercel, the token that signs in to Google with no key goes with it (llm/client.py)."""
+        """No page is indexed (design 12.5); on the public copy, each request knows its visitor,
+        and one that holds no pass of the entrance stops there; on Vercel, the token that signs in
+        to Google with no key goes with it (llm/client.py)."""
         token = None
         who = None
         if limits is not None and public_copy.plain_http(request.headers):
@@ -680,6 +729,12 @@ def create_app(
             who = public_copy.visitor_of(request.headers, peer, salt, address_header)
             if owner_here(request):  # its checks, readings again and registrations: no count
                 who = replace(who, owner=True)
+            if entrance_kept:
+                cookie = request.cookies.get(entrance.COOKIE, "")
+                held = entrance.held(cookie, who, browser_of(request), salt, time.time())
+                if held is None and not who.owner and entrance.stands_before(request.url.path):
+                    return with_headers(at_the_entrance(request))
+                who = replace(who, person=held == entrance.Pass(entrance.PERSON, own=True))
             token = public_copy.visitor.set(who)
         oidc = request.headers.get("x-vercel-oidc-token")
         signed = vercel_token.set(oidc) if oidc else None
@@ -706,10 +761,9 @@ def create_app(
                                                       failed)  # fmt: skip
         elif noted:
             await run_in_threadpool(note_visit, request, who, response.status_code, failed)
-        extra = public_copy.PUBLIC_HEADERS if limits is not None else {}
-        for name, value in {**public_copy.HEADERS, **extra}.items():
-            response.headers[name] = value
-        return response
+        if entrance.FROM in request.cookies and request.method == "GET":
+            response.delete_cookie(entrance.FROM)
+        return with_headers(response)
 
     @app.get("/health")
     def health() -> JSONResponse:
@@ -762,14 +816,44 @@ def create_app(
         """On the public copy with Turnstile: the token that its widget gave the page, spent here
         at once (web/turnstile.py). 204 when the visitor is a person, kept for PASS_HOURS; 403
         when Cloudflare says no, and the page asks the widget for a new token; 503 when
-        Cloudflare or the database cannot answer."""
+        Cloudflare or the database cannot answer. From the entrance's page, which cannot run the
+        check, `page` in place of a token: 204 and a pass without the check, once the page has
+        waited; 429 when the visitor has used all of these."""
         if not asks_person or limits is None:
             raise StarletteHTTPException(404)
-        body = (await request.body()).decode("utf-8", "replace")
-        token = (parse_qs(body).get("token") or [""])[0]
-        return await run_in_threadpool(person_kept, public_copy.visitor.get(), token)
+        form = parse_qs((await request.body()).decode("utf-8", "replace"))
+        token, page = ((form.get(name) or [""])[0] for name in ("token", "page"))
+        who = public_copy.visitor.get()
+        if page and who is not None and entrance_kept:
+            if not entrance.has_waited(page, browser_of(request), salt, time.time()):
+                return Response(status_code=403)
+            if not await run_in_threadpool(limits.take, public_copy.UNCHECKED, who):
+                return Response(status_code=429)
+            answer = let_in(request, who, entrance.UNCHECKED)
+        else:
+            answer = await run_in_threadpool(person_kept, request, who, token)
+        came_from = visits.referrer_of({"referer": (form.get("from") or [""])[0]},
+                                       request.url.hostname or "")  # fmt: skip
+        if came_from and entrance_kept and answer.status_code == 204:
+            answer.set_cookie(entrance.FROM, quote(came_from, safe=""),
+                              max_age=entrance.FROM_SECONDS, secure=over_https(request),
+                              httponly=True, samesite="lax")  # fmt: skip
+        return answer
 
-    def person_kept(who: public_copy.Visitor | None, token: str) -> Response:
+    def let_in(request: Request, who: public_copy.Visitor, kind: str) -> Response:
+        """The visitor's pass of the entrance, which its browser keeps (web/entrance.py)."""
+        answer = Response(status_code=204)
+        given = entrance.pass_for(who, browser_of(request), kind, salt, time.time())
+        answer.set_cookie(entrance.COOKIE, given, max_age=entrance.SECONDS[kind],
+                          secure=over_https(request), httponly=True, samesite="lax")  # fmt: skip
+        return answer
+
+    def over_https(request: Request) -> bool:
+        """Whether the visitor's browser asks over HTTPS: the host may pass the request on in
+        plain HTTP, and the copy's own name is served over HTTPS only."""
+        return request.url.scheme == "https" or request.url.hostname == settings.public_host
+
+    def person_kept(request: Request, who: public_copy.Visitor | None, token: str) -> Response:
         if who is None or limits is None:
             return Response(status_code=403)
         if clients["turnstile"] is None:
@@ -778,6 +862,8 @@ def create_app(
         try:
             if not turnstile.is_person(clients["turnstile"], secret, token):
                 return Response(status_code=403)
+            if entrance_kept:
+                return let_in(request, who, entrance.PERSON)
             limits.keep_pass(who)
         except turnstile.Unreachable as error:
             LOG.warning("Cloudflare's Turnstile did not answer: %s", error)
@@ -1786,7 +1872,7 @@ def create_app(
         address = github_app.authorize_url(settings.github_app_client_id.strip(),
                                            github_callback_url(request), asked.state)  # fmt: skip
         response = RedirectResponse(address, 303)
-        secure = request.url.scheme == "https" or request.url.hostname == settings.public_host
+        secure = over_https(request)
         response.set_cookie(
             github_app.COOKIE,
             github_app.sealed(asked, settings.github_app_client_secret.get_secret_value()),
@@ -1936,7 +2022,7 @@ def create_app(
             return render(request, "owner.html", 403, login=None, ready=True, problem=OWNER_NOT_YOU)
         days = github_app.OWNER_DAYS * 86400
         response = RedirectResponse("/owner", 303)
-        secure = request.url.scheme == "https" or request.url.hostname == settings.public_host
+        secure = over_https(request)
         response.set_cookie(github_app.OWNER_COOKIE,
                             github_app.owner_pass(login, secret, time.time() + days),
                             max_age=days, path="/", httponly=True, secure=secure,
@@ -2367,6 +2453,9 @@ def create_app(
         "OWNER_DAYS": github_app.OWNER_DAYS,
         "REFRESH_IN_BACKGROUND": settings.refresh_in_background,
         "PUBLIC_COPY": public,
+        "ENTRANCE": entrance_kept,
+        "DESCRIPTION": DESCRIPTION,
+        "TAGLINE": TAGLINE,
         "reason_of": data.reason_of,
         "static_url": static_url,
         "lines_to_show": data.lines_to_show,

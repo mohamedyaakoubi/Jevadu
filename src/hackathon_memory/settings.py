@@ -95,6 +95,9 @@ class Settings(BaseSettings):
     # registering.
     turnstile_site_key: str = Field("", json_schema_extra=_PUBLIC)
     turnstile_secret_key: SecretStr = SecretStr("")
+    # The same check before the first page (web/entrance.py): a visitor that Cloudflare has not
+    # found to be a person reads nothing of the collection. It needs both keys and the salt.
+    public_entrance: bool = Field(False, json_schema_extra=_PUBLIC)
     cloudflare_api_token: SecretStr = SecretStr("")
     cloudflare_account_id: str = Field("", json_schema_extra=_PUBLIC)
     cloudflare_tunnel_token: SecretStr = SecretStr("")

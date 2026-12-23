@@ -116,7 +116,7 @@ It may read pages, give them structure and find similar ideas. It may not give a
 | Parsing | Beautiful Soup with lxml | Ordinary code reads every page and README. No AI. |
 | Quality | pytest, Playwright with axe-core 4.14.0, Ruff, GitHub Actions | The tests, a real browser that also checks accessibility, the lint, and a clean run on every push. |
 | Cost | its own meter and budgets | Every model call is counted, and a call that could go over the budget is not made. |
-| Public copy | Vercel and Neon, with Cloudflare's Turnstile | The copy online runs as functions on Vercel, with its database on Neon. A visitor confirms being a person before the copy uses Gemini, GitHub or Hedera for them, and each visitor has an allowance. |
+| Public copy | Vercel and Neon, with Cloudflare's Turnstile | The copy online runs as functions on Vercel, with its database on Neon. Cloudflare checks, before the first page, that a visitor is a person, and each visitor has an allowance for Gemini, GitHub and Hedera. |
 
 ## What works today
 
@@ -148,7 +148,7 @@ Sources: the collection, `proofs/results/` (11 October 2026) and `evals/results/
 - **Test 2.** Most misses are tools for AI agents, a theme with many projects close to each other. With Gemini's order, the same cases reach 42 of 57 (73.7%, `evals/results/20261024T051625Z-search-fallback.json`), still under the mark of 80%; in that run 20 of the 56 searches lost Gemini's answer and kept the order by meaning. The pool that Gemini orders, the 30 closest in meaning, already holds 50 of the 57 known projects (87.7%, `evals/results/20261101T222148Z-search-pool.json`), so a better order alone can reach the mark.
 - **Test 3.** The second reader is a language model that is not part of the tool, and each ID was checked against the mirror node. The first run counted 22 of 178 IDs wrongly (12.4%). After three changes of the reader, 8 of 164 (4.9%), 7 of them scheduled transactions, a kind of ID that the first guideline did not list. Schedules were added to the guideline after that run, so the report gives both results.
 
-The 2,249 automatic tests run before every commit, and again on GitHub at every push on a clean Ubuntu machine. They do not prove that the outside services answer as the code expects: four first proofs did that on the real services, the database, the Hedera test network, Google's models and ETHGlobal's showcase (`proofs/results/`). Every model call is counted against a budget that stops it before it could go over, and the history of the repository is searched for secrets.
+The 2,276 automatic tests run before every commit, and again on GitHub at every push on a clean Ubuntu machine. They do not prove that the outside services answer as the code expects: four first proofs did that on the real services, the database, the Hedera test network, Google's models and ETHGlobal's showcase (`proofs/results/`). Every model call is counted against a budget that stops it before it could go over, and the history of the repository is searched for secrets.
 
 ## What already exists
 
